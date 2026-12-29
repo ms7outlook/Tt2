@@ -2,8 +2,12 @@ otgate_add_test(otgate_unit_tests
     SOURCES
         test_status.cpp
         test_service.cpp
+        test_timestamp.cpp
+        test_variant.cpp
+        test_model.cpp
     LIBS
         otgate::otgate_common
+        otgate::otgate_core_model
     LABELS
         unit
 )

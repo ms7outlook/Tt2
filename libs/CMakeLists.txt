@@ -9,3 +9,4 @@
 #   discovery   - network sweep, probe, classify, auto-browse     (task 9)
 
 add_subdirectory(common)
+add_subdirectory(core-model)

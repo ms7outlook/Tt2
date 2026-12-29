@@ -1,0 +1,11 @@
+otgate_add_library(otgate_core_model
+    SOURCES
+        src/datatype.cpp
+        src/object.cpp
+        src/object_path.cpp
+        src/timestamp.cpp
+        src/variant.cpp
+        src/vqt.cpp
+    PUBLIC_DEPS
+        otgate::otgate_common
+)
