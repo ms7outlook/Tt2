@@ -1,0 +1,162 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep this in one place: every job installs the same set, and drift between
+  # jobs is how "works on gcc, fails on clang" bugs get misdiagnosed.
+  APT_DEPS: >-
+    ninja-build
+    libspdlog-dev
+    libfmt-dev
+    nlohmann-json3-dev
+    catch2
+    libyaml-cpp-dev
+    libssl-dev
+
+jobs:
+  format:
+    name: clang-format
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-format-18
+          sudo update-alternatives --install /usr/bin/clang-format clang-format \
+            /usr/bin/clang-format-18 100
+
+      - name: Check formatting
+        run: |
+          mapfile -t files < <(find libs apps drivers tests -type f \
+            \( -name '*.cpp' -o -name '*.hpp' \) 2>/dev/null | sort)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "no sources found" && exit 1
+          fi
+          clang-format --dry-run --Werror "${files[@]}"
+
+  generated:
+    name: generated files are current
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # The OPC UA status code table is generated from the vendored CSV. If
+      # someone edits the .inc by hand, quality mapping silently diverges from
+      # the spec, so fail rather than let it drift.
+      - name: Regenerate and diff
+        run: |
+          python3 tools/gen_statuscodes.py
+          git diff --exit-code -- libs/common/include/otgate/common/statuscode_table.inc
+
+  build:
+    name: ${{ matrix.compiler }} / ${{ matrix.build_type }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        build_type: [Debug, RelWithDebInfo]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ${{ env.APT_DEPS }}
+
+      - name: Configure
+        run: |
+          if [[ "${{ matrix.compiler }}" == "clang" ]]; then
+            export CC=clang CXX=clang++
+          fi
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DOTGATE_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -L unit -j"$(nproc)"
+
+      # Proves the services start, honour --version, and exit 0 rather than
+      # merely linking.
+      - name: Smoke-test binaries
+        run: |
+          set -euo pipefail
+          for bin in otgate otgate-core otgate-connector otgate-relay \
+                     otgate-server otgate-webapi; do
+            echo "--- $bin"
+            ./build/bin/"$bin" --version
+          done
+
+  sanitizers:
+    name: ASan + UBSan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          # libclang-rt-18-dev carries the sanitizer runtimes; without it the
+          # link fails looking for libclang_rt.asan-x86_64.a.
+          sudo apt-get install -y -qq ${{ env.APT_DEPS }} libclang-rt-18-dev
+
+      - name: Configure
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DOTGATE_ENABLE_ASAN=ON \
+            -DOTGATE_ENABLE_UBSAN=ON \
+            -DOTGATE_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Test
+        env:
+          # halt_on_error keeps a UBSan report from being buried in later output.
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1:check_initialization_order=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build --output-on-failure -L unit -j"$(nproc)"
+
+  tidy:
+    name: clang-tidy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ${{ env.APT_DEPS }} clang-tidy-18
+          sudo update-alternatives --install /usr/bin/clang-tidy clang-tidy \
+            /usr/bin/clang-tidy-18 100
+
+      # clang-tidy needs compile_commands.json, so configure but do not build.
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Run clang-tidy
+        run: |
+          mapfile -t files < <(find libs apps drivers tests -name '*.cpp' 2>/dev/null | sort)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "no sources found" && exit 1
+          fi
+          clang-tidy -p build --warnings-as-errors='*' "${files[@]}"

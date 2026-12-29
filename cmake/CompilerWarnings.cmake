@@ -1,0 +1,83 @@
+# Warning set applied to otgate's own targets via the otgate::warnings
+# INTERFACE target. Third-party code must not inherit these - link it normally.
+
+add_library(otgate_warnings INTERFACE)
+add_library(otgate::warnings ALIAS otgate_warnings)
+
+set(_otgate_gcc_clang_warnings
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wshadow
+    -Wnon-virtual-dtor
+    -Wold-style-cast
+    -Wcast-align
+    -Wunused
+    -Woverloaded-virtual
+    -Wconversion
+    -Wsign-conversion
+    -Wnull-dereference
+    -Wdouble-promotion
+    -Wformat=2
+    -Wimplicit-fallthrough
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
+    list(APPEND _otgate_gcc_clang_warnings
+        -Wmisleading-indentation
+        -Wduplicated-cond
+        -Wduplicated-branches
+        -Wlogical-op
+        -Wuseless-cast
+    )
+endif()
+
+if(MSVC)
+    target_compile_options(otgate_warnings INTERFACE /W4 /permissive-)
+    if(OTGATE_WARNINGS_AS_ERRORS)
+        target_compile_options(otgate_warnings INTERFACE /WX)
+    endif()
+else()
+    target_compile_options(otgate_warnings INTERFACE ${_otgate_gcc_clang_warnings})
+    if(OTGATE_WARNINGS_AS_ERRORS)
+        target_compile_options(otgate_warnings INTERFACE -Werror)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# otgate_add_library(<name> ... )
+#
+# Thin wrapper that applies the house style to every internal library:
+# an otgate:: alias, the warning set, and the include convention of
+# <dir>/include holding the public headers.
+# ---------------------------------------------------------------------------
+function(otgate_add_library name)
+    cmake_parse_arguments(ARG "" "" "SOURCES;PUBLIC_DEPS;PRIVATE_DEPS" ${ARGN})
+
+    if(NOT ARG_SOURCES)
+        add_library(${name} INTERFACE)
+        add_library(otgate::${name} ALIAS ${name})
+        target_include_directories(${name} INTERFACE
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>")
+        target_link_libraries(${name} INTERFACE ${ARG_PUBLIC_DEPS})
+        return()
+    endif()
+
+    add_library(${name} ${ARG_SOURCES})
+    add_library(otgate::${name} ALIAS ${name})
+
+    target_include_directories(${name}
+        PUBLIC  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+
+    target_link_libraries(${name}
+        PUBLIC  ${ARG_PUBLIC_DEPS}
+        PRIVATE ${ARG_PRIVATE_DEPS} otgate::warnings
+    )
+
+    set_target_properties(${name} PROPERTIES
+        VERSION   ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}
+    )
+endfunction()

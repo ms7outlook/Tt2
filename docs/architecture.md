@@ -1,0 +1,207 @@
+# Architecture
+
+## The problem
+
+A plant has PLCs, a DCS, a couple of OPC servers, a historian and some MQTT
+devices. The business has SAP, an MES and a reporting stack. Connecting them
+pairwise produces N×M integrations, each separately configured, separately
+broken, and separately redone whenever a PLC is replaced.
+
+A gateway collapses that to N+M: every source connects once to the gateway,
+every consumer connects once to the gateway, and the gateway presents one
+coherent namespace. The consumer-side interface is **OPC UA**, because it is the
+one industrial interface that MES/ERP vendors already speak and that carries
+browse, subscriptions, history and alarms in a single protocol.
+
+## Component split
+
+Mirrors AspenTech Inmation: **Core, Connector, Relay, Server**. Each is a
+separate process and a separate container.
+
+### Connector — the driver host
+
+Loads driver plugins and talks to endpoints. Designed to be deployed *next to
+the endpoint*, not next to the Core, for three reasons:
+
+1. **Latency and polling.** Modbus and S7 are request/response. A 10 ms LAN hop
+   per register read is survivable; a 60 ms WAN hop is not.
+2. **One TCP port.** A Connector reaches the Core over a single port, so a
+   plant-to-datacentre firewall rule stays small. Pushing drivers to the Core
+   would instead require opening every protocol's port across that boundary.
+3. **Buffering.** The Connector holds a store-and-forward buffer. When the link
+   to the Core drops, it keeps collecting and spills to disk, then backfills.
+   A gateway that silently loses data across a reconnect is worse than no
+   gateway, because the archive is then quietly wrong rather than obviously
+   absent.
+
+The Connector is **zero-configuration**: it receives its entire configuration
+from the Core. Nothing is configured on the plant-floor box.
+
+### Core — the authority
+
+Owns the object model, distributes configuration to Connectors, ingests values,
+runs the processing engine (calculations, aggregation, alarms) and the Lua
+scripting host, and writes history. The Core initiates connections *to*
+Connectors, as Inmation's does.
+
+### Relay — the boundary crossing
+
+Bridges Core↔Connector across network segments. **Active** mode dials out;
+**passive** mode listens. Both exist because plant network policy varies: some
+sites will not permit inbound connections to the plant network, others will not
+permit outbound from it. Without both, one of those sites cannot be served at
+all.
+
+### Server — the northbound face
+
+The OPC UA server. Projects the entire object model into the UA address space,
+so a consumer browses one endpoint and sees everything. Also hosts the
+MQTT/Sparkplug publisher for cloud consumers.
+
+## Object model
+
+One hierarchical namespace, addressed by path:
+
+```
+/System/Core/Connector1/PlantA/Line3/Temperature
+```
+
+Every dynamic value is a **VQT** — Value, Quality, Timestamp.
+
+### Quality is an OPC UA StatusCode
+
+Not a private enum. This is load-bearing. A value travels device → driver →
+Connector → Core → historian → northbound UA client, and every hop must carry
+quality. Any private representation has to be translated at the northbound edge,
+and a translation table between a small private enum and UA's 274 codes loses
+information — typically by collapsing a specific diagnosis like
+`BadDeviceFailure` into a generic "bad".
+
+Using UA's codes end-to-end makes the northbound projection a cast rather than a
+mapping. Southbound drivers map their protocol's native error to the closest UA
+code; that step *is* lossy (Modbus has 8 exception codes, UA has 274), but it
+happens once, at the edge, in the driver that knows what the error meant.
+
+The code table is generated from the OPC Foundation's authoritative CSV by
+`tools/gen_statuscodes.py`. CI fails if the generated file drifts from the
+source, because a wrong value there mislabels data quality everywhere and would
+never show up as a crash.
+
+Severity lives in the top two bits: `0b00` Good, `0b01` Uncertain, `0b10` Bad,
+`0b11` reserved. Two consequences the code depends on:
+
+- `GoodCascade` is `0x04090000` — non-zero, but Good. A `raw != 0 means bad`
+  check is wrong, and cascade handshaking codes are exactly what a DCS reports.
+- Reserved `0b11` is treated as **Bad**. Anything uninterpretable must never
+  read as usable data.
+
+`Uncertain` counts as *usable*. That is what it means in UA, and discarding it
+would throw away a sensor's last known good reading during a comms outage.
+Correspondingly, `Status::operator bool` is true only for Good — a caller
+writing a setpoint to a PLC has to decide explicitly whether Uncertain is
+acceptable rather than having it pass a bare `if (status)`.
+
+### Object types
+
+Reproduces Inmation's I/O model.
+
+| Type | Role | Nesting |
+|---|---|---|
+| `Core` | root of a Core's namespace | root |
+| `Connector` | a Connector service instance | under `Core` |
+| `Relay` | a Relay service instance | standalone |
+| `Datasource` | managed client for one external system; carries driver id + connection config | under `Connector` |
+| `SourceItem` | one source tag — the leaf mapping to a real device address | under `Datasource` |
+| `HolderItem` | dynamic value with limits and location; archivable | anywhere |
+| `Variable` | lightweight holder, no limits/location; archivable | anywhere |
+| `TableHolder` | tabular data as JSON, schema-less or schema-defined | anywhere |
+| `GenericItem` | periodic value generator, periodic Lua script, or performance counters | anywhere |
+| `ActionItem` | Lua script triggered by a reference or manually; may create/delete/enable objects | anywhere |
+| `ReportItem` | Lua returning JSON, consumed by reporting | anywhere |
+| `RedundantItem` | merges several producing items into one logical tag with failover and merged history | under `Core`/`Connector` |
+| `SchedulerItem` | time-based trigger | anywhere |
+| `HistoryTransporter` | bulk history backfill from an external historian | anywhere |
+| `FeedbackItem` | writes a target and verifies a feedback reference matches, with tolerance and timeout | anywhere |
+
+**`FeedbackItem` is the one that makes write-back trustworthy.** SAP writes a
+setpoint; the gateway writes it to the PLC, reads back the feedback tag, and
+reports success only once the device confirms. Without it, "write succeeded"
+means "the packet was accepted", which is not the same thing and is exactly the
+gap that makes people distrust writing from ERP in the first place.
+
+## Driver SPI
+
+One interface, `libs/driver-sdk/include/otgate/driver/IDriver.hpp`. Capabilities
+are declared, not assumed, so the Connector knows whether to subscribe or poll
+and whether history and writes are available.
+
+The Connector normalises everything a driver returns into VQT, which keeps the
+Core and everything above it protocol-agnostic. **Adding a protocol never
+touches the Core.**
+
+Freezing this interface is the schedule-critical milestone: before it, driver
+work is blocked; after it, every driver is independent, parallel work.
+
+### In-process and out-of-process hosting
+
+A Connector can host a driver as a `dlopen`'d module or as a separate child
+process speaking the same wire protocol. Three independent reasons:
+
+1. **Licence isolation.** `libiec61850` and `lib60870` are GPL-3.0-or-commercial
+   and BACnet Stack is GPL-2.0-with-linking-exception. Out-of-process hosting
+   keeps them from being linked into an Apache-2.0 product. For those three it
+   is the licence boundary itself, not a tuning knob — see
+   [`licensing.md`](licensing.md).
+2. **OPC Classic.** DA/HDA/A&E are Windows COM/DCOM and cannot run on Linux at
+   all. The Windows Connector is this same driver-host contract cross-compiled,
+   not a parallel codebase.
+3. **Fault isolation.** A segfault in one vendor's protocol stack must not take
+   down a Connector serving forty other devices.
+
+## Repository
+
+MongoDB, for both the model and history.
+
+- **Model** — `model.objects`, versioned. The Core watches a **change stream**
+  to push configuration deltas to Connectors. This is why the development stack
+  runs a single-node replica set: change streams and transactions both require
+  one, and a standalone `mongod` fails only at `watch()` time.
+- **History** — time-series collections keyed `meta = {objectId}`,
+  `t = sourceTimestamp`, granularity by rate class.
+- **Write path** — lock-free ring per Connector session → batching writer
+  (bounded by both batch size *and* linger time) → bulk unordered insert.
+  Backpressure propagates to the Connector's store-and-forward buffer, which
+  spills to disk rather than dropping values.
+- **Deadband / exception reporting** per tag, absolute or percent, plus a
+  max-time-without-sample heartbeat. This is what keeps "archive everything in
+  real time" affordable at scale.
+- **Read path** — raw plus `Interpolative / Average / Min / Max / Count /
+  TimeAverage`, served from one implementation to both UA HA clients and the
+  REST API, so the two cannot disagree.
+
+Scaling is MongoDB's: replica sets for redundancy, sharding for growth.
+
+## Write-through
+
+The point of the whole system:
+
+```
+UA client write
+  → Core resolves the target SourceItem
+  → routes to the owning Connector
+  → driver writes to the device
+  → device acknowledges
+  → FeedbackItem verification (when configured)
+  → status returned to the UA client
+```
+
+Synchronous status, not fire-and-forget. A consumer that cannot tell whether its
+write landed will not be used for anything that matters.
+
+## Conventions
+
+- C++20. `Status`/`Result<T>` for errors; exceptions only across third-party
+  boundaries that throw, caught and converted at that boundary.
+- Public headers in `<lib>/include/otgate/<lib>/`, implementation in `<lib>/src/`.
+- Generated files are committed and regenerated in CI to detect drift.
+- Every driver passes the shared contract suite before it is considered done.

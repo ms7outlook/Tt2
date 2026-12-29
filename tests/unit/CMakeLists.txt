@@ -1,0 +1,9 @@
+otgate_add_test(otgate_unit_tests
+    SOURCES
+        test_status.cpp
+        test_service.cpp
+    LIBS
+        otgate::otgate_common
+    LABELS
+        unit
+)

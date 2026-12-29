@@ -1,0 +1,94 @@
+# Checks chosen for what actually bites in a protocol gateway: lifetime and
+# ownership bugs in driver plugins, narrowing conversions on wire data, and
+# unchecked error handling. Stylistic checks that fight the codebase are off -
+# a config that emits 40 warnings per 500 lines is a config everyone ignores.
+#
+# Why the notable exclusions:
+#   misc-include-cleaner        wants every transitively-used header spelled
+#                               out; fights the <spdlog/...> umbrella headers
+#   cppcoreguidelines-macro-usage,
+#   bugprone-macro-parentheses  the status-code table is a deliberate X-macro;
+#                               both checks fire on every entry
+#   performance-enum-size       StatusCode is uint32 because the OPC UA wire
+#                               format says so, not because we chose it
+#   pro-bounds-constant-array-index
+#                               flags std::array::operator[] in constexpr code
+#   cert-err33-c                unchecked fprintf/fputs in CLI output paths
+
+Checks: >
+  bugprone-*,
+  cert-*,
+  concurrency-*,
+  cppcoreguidelines-*,
+  misc-*,
+  modernize-*,
+  performance-*,
+  portability-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -cppcoreguidelines-pro-type-reinterpret-cast,
+  -cppcoreguidelines-pro-type-union-access,
+  -cppcoreguidelines-pro-type-vararg,
+  -misc-non-private-member-variables-in-classes,
+  -modernize-use-trailing-return-type,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-function-cognitive-complexity,
+  -readability-implicit-bool-conversion,
+  -cert-err33-c,
+  -misc-include-cleaner,
+  -cppcoreguidelines-macro-usage,
+  -bugprone-macro-parentheses,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -performance-enum-size
+
+WarningsAsErrors: >
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-unhandled-self-assignment,
+  cert-dcl21-cpp,
+  concurrency-*,
+  performance-move-const-arg
+
+HeaderFilterRegex: '.*/(libs|apps|drivers)/.*\.(hpp|h)$'
+
+CheckOptions:
+  - key: readability-identifier-naming.NamespaceCase
+    value: lower_case
+  - key: readability-identifier-naming.ClassCase
+    value: CamelCase
+  - key: readability-identifier-naming.StructCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumCase
+    value: CamelCase
+  - key: readability-identifier-naming.EnumConstantCase
+    value: CamelCase
+  - key: readability-identifier-naming.FunctionCase
+    value: camelBack
+  - key: readability-identifier-naming.VariableCase
+    value: camelBack
+  - key: readability-identifier-naming.PrivateMemberSuffix
+    value: _
+  - key: readability-identifier-naming.ConstexprVariablePrefix
+    value: k
+  - key: readability-identifier-naming.GlobalConstantPrefix
+    value: k
+  - key: readability-identifier-naming.MacroDefinitionCase
+    value: UPPER_CASE
+  # File-scope mutable state (signal flags, registries) carries a g_ prefix so
+  # it is obvious at the use site that it is global.
+  - key: readability-identifier-naming.GlobalVariablePrefix
+    value: g_
+  - key: readability-identifier-naming.StaticVariablePrefix
+    value: g_
+  - key: readability-identifier-naming.StaticConstantPrefix
+    value: k
+  - key: readability-identifier-naming.GlobalConstantPrefix
+    value: k
+  # Protocol code legitimately converts between wire widths; require the cast to
+  # be explicit rather than banning it.
+  - key: cppcoreguidelines-narrowing-conversions.PedanticMode
+    value: 'false'

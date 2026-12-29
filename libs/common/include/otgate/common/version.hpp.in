@@ -1,0 +1,33 @@
+// GENERATED from version.hpp.in by CMake - do not edit the generated copy.
+
+#ifndef OTGATE_COMMON_VERSION_HPP
+#define OTGATE_COMMON_VERSION_HPP
+
+#include <cstdint>
+#include <string_view>
+
+namespace otgate {
+
+inline constexpr int kVersionMajor = @PROJECT_VERSION_MAJOR@;
+inline constexpr int kVersionMinor = @PROJECT_VERSION_MINOR@;
+inline constexpr int kVersionPatch = @PROJECT_VERSION_PATCH@;
+
+inline constexpr std::string_view kVersion = "@PROJECT_VERSION@";
+
+/// Git revision the binary was built from, or "unknown" outside a checkout.
+inline constexpr std::string_view kGitRevision = "@OTGATE_GIT_REVISION@";
+
+/// Protocol version for the Core<->Connector<->Relay wire format.
+///
+/// Bumped whenever the framing or message set changes incompatibly. Components
+/// refuse a session across a mismatch rather than guessing: a Connector feeding
+/// a Core it cannot speak to correctly is worse than one that will not connect,
+/// because the archive would quietly fill with misparsed values.
+inline constexpr std::uint32_t kWireProtocolVersion = 1;
+
+/// "otgate 0.1.0 (a1b2c3d)"
+[[nodiscard]] std::string_view versionString() noexcept;
+
+}  // namespace otgate
+
+#endif  // OTGATE_COMMON_VERSION_HPP

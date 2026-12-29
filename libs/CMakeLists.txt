@@ -1,0 +1,11 @@
+# Internal libraries, in dependency order.
+#
+#   common      - status, logging, config; depended on by everything
+#   core-model  - the inmation-style object model and VQT         (task 2)
+#   repository  - MongoDB model store and history store           (task 3)
+#   driver-sdk  - the IDriver contract plugins implement          (task 4)
+#   wire        - Core<->Connector<->Relay protocol               (task 4)
+#   scripting   - embedded Lua host                               (task 10)
+#   discovery   - network sweep, probe, classify, auto-browse     (task 9)
+
+add_subdirectory(common)

@@ -1,1 +1,178 @@
-# Tt2
+# otgate — OT Data Gateway
+
+One gateway between plant equipment and business systems.
+
+It finds industrial endpoints on the network, connects to them, reads and writes
+their tags, archives every value in real time, and re-exposes the whole lot as a
+**single OPC UA server**. MES, ERP and SAP connect to one endpoint instead of to
+every PLC, DCS and historian separately — and writes from that one endpoint
+propagate back to the original source tag, verified.
+
+> **Status: early development.** The build system, object-model foundations and
+> service skeletons are in place. Protocol drivers, the historian and the
+> northbound server are being implemented — see [Roadmap](#roadmap).
+
+## Why this exists
+
+Vertical integration normally means one point-to-point integration per system:
+SAP to the historian, MES to a handful of PLCs, a bespoke OPC bridge for the
+line that uses a different vendor. Every one of them is separately configured,
+separately broken, and separately re-done when a PLC is replaced.
+
+`otgate` follows the architecture AspenTech Inmation uses — **Core, Connector,
+Relay, Server over a hierarchical object model with a MongoDB repository** —
+because that architecture is the right shape for this problem. What it does not
+follow is the deployment weight: no Windows-only services, no DCOM requirement
+for the common path, no per-tag licence, no thick engineering client. Linux
+containers, a browser UI, Apache-2.0.
+
+## Architecture
+
+```
+   FIELD                  SOUTHBOUND            CENTRAL            NORTHBOUND       CONSUMERS
+┌────────────┐      ┌──────────────────┐  ┌──────────────────┐ ┌───────────────┐ ┌──────────┐
+│ PLC / DCS  │◄────►│    Connector     │  │                  │ │ OPC UA Server │◄│ SAP/ERP  │
+│ OPC server │driver│  (driver host,   │─►│      Core        │►│  (open62541)  │ │ MES      │
+│ Modbus dev │plugin│   store-and-     │ 1│  model · engine  │ ├───────────────┤ │ SCADA    │
+│ MQTT broker│      │   forward)       │TCP  history writer  │ │ REST + WS API │◄│ Browser  │
+│ Historian  │      └──────────────────┘port│  Lua · alarms   │ ├───────────────┤ │ Grafana  │
+└────────────┘               ▲          └────────┬─────────┘ │ MQTT/Sparkplug│►│ Cloud    │
+                      ┌──────┴──────┐            │           └───────────────┘ └──────────┘
+                      │    Relay    │ DMZ        ▼
+                      │(active/pass)│      ┌──────────────┐
+                      └─────────────┘      │   MongoDB    │ model + time-series history
+                                           └──────────────┘
+```
+
+| Component | Binary | Role |
+|---|---|---|
+| Core | `otgate-core` | Owns the object model, distributes config, runs the engine, Lua host and history writer |
+| Connector | `otgate-connector` | Zero-config driver host next to the endpoint; buffers locally, forwards over one TCP port |
+| Relay | `otgate-relay` | Bridges Core↔Connector across network segments, active or passive |
+| Server | `otgate-server` | Northbound OPC UA (read, write-through, history, A&C) + Sparkplug publisher |
+| Web API | `otgate-webapi` | REST + WebSocket; serves the browser engineering client |
+| CLI | `otgate` | `discover`, `browse`, `read`, `write`, `tail`, `model` |
+
+See [`docs/architecture.md`](docs/architecture.md) for the object model and the
+reasoning behind the component split.
+
+## Protocol support
+
+Drivers implement one interface (`otgate::driver::IDriver`) and are loaded as
+plugins, so adding a protocol never touches the Core.
+
+| Protocol | Status | Tag discovery |
+|---|---|---|
+| OPC UA (realtime, A+C, history) | in progress | **automatic** — self-describing, recursive browse |
+| Modbus TCP + RTU | in progress | partial — device found by probe, registers need a profile¹ |
+| Siemens S7-300/400/1200/1500 | planned | partial — identity readable, DB layout needs config |
+| Allen-Bradley Logix 5000 | planned | **automatic** — Logix tag-list upload |
+| MQTT / Sparkplug B | planned | **automatic** — `NBIRTH`/`DBIRTH` announce metrics |
+| Kafka, ODBC/SQL, HTTP/REST | planned | schema/topic introspection |
+| BACnet/IP | planned | **automatic** — Who-Is + object enumeration |
+| DNP3, IEC 61850 MMS, IEC 60870-5-104 | planned | integrity poll / SCL model |
+| Omron FINS/NJ, Mitsubishi MELSEC, Beckhoff ADS | planned | partial |
+| OPC Classic DA/HDA/A&E | planned | **Windows Connector only**² |
+
+¹ Modbus has no self-description. Discovery finds the device and probes which
+register ranges respond, but cannot know what a register *means*. The answer is
+a device profile library plus a one-time mapping UI — not a pretence of full
+auto-discovery.
+
+² DA/HDA/A&E are COM/DCOM. They cannot be hosted on Linux at all; they are
+reachable only through the Windows Connector.
+
+## Build
+
+Requires a C++20 compiler, CMake ≥ 3.25 and Ninja.
+
+```bash
+# Ubuntu 24.04 — most dependencies are packaged
+sudo apt-get install -y build-essential cmake ninja-build \
+    libspdlog-dev libfmt-dev nlohmann-json3-dev libyaml-cpp-dev \
+    catch2 libssl-dev
+
+cmake --preset dev
+cmake --build build -j"$(nproc)"
+ctest --preset unit
+```
+
+Dependency resolution prefers platform packages and falls back to `FetchContent`
+for the few that are not packaged (`OTGATE_DEPS_MODE=auto`, the default).
+Building everything from source costs roughly 40 minutes on four cores, which is
+why it is not the default. `vcpkg.json` is the portable route and the one used
+for the Windows Connector:
+
+```bash
+cmake --preset vcpkg     # needs VCPKG_ROOT
+```
+
+Other presets: `release`, `asan` (ASan+UBSan under clang), `tsan`, `tidy`.
+
+## Development stack
+
+```bash
+cd deploy/compose
+docker compose up -d mongodb          # repository only
+docker compose --profile sim up -d    # + Modbus and OPC UA simulators
+```
+
+MongoDB runs as a **single-node replica set**, not a standalone `mongod`. Change
+streams — which the Core uses to push configuration deltas to Connectors — and
+multi-document transactions both require one. A standalone instance accepts
+writes and then fails the moment anything calls `watch()`, which shows up as
+"config never reaches the Connector" rather than as an obvious error.
+
+## Repository layout
+
+```
+libs/       common · core-model · repository · driver-sdk · wire · scripting · discovery
+drivers/    one plugin per protocol
+apps/       core · connector · relay · server · webapi · cli
+ui/         browser engineering client
+profiles/   device profiles for non-self-describing protocols (Modbus)
+deploy/     Dockerfiles and compose stacks
+tests/      unit · contract (every driver must pass) · integration
+tools/      code generators
+docs/       architecture · object model · drivers · licensing
+```
+
+## Roadmap
+
+| # | Milestone | State |
+|---|---|---|
+| 1 | Foundation: build, CI, `libs/common` | **done** |
+| 2 | Object model (VQT, quality, inmation object types) | next |
+| 3 | MongoDB repository + historian | |
+| 4 | Driver SDK + wire protocol + Connector — **SPI freeze** | |
+| 5 | Core service | |
+| 6 | OPC UA client + Modbus drivers | |
+| 7 | **Northbound OPC UA server — acceptance milestone** | |
+| 8 | `FeedbackItem` + verified write-back | |
+| 9 | Auto-discovery pipeline | |
+| 10 | Lua scripting host | |
+| 11 | Web API + browser UI | |
+| 12 | Relay + Windows Connector + OPC Classic | |
+| 13 | Remaining drivers (parallel after step 4) | |
+
+Step 4 is the schedule-critical one: freezing the driver interface is what turns
+protocol breadth from sequential work into parallel work.
+
+## Safety
+
+Writing to live plant equipment is consequential, so the defaults are
+conservative:
+
+- Tag writes are **deny-by-default**; a tag must be explicitly marked writable.
+- Discovery produces **proposals**. Auto-commit is opt-in per subnet — the
+  gateway does not connect to and write to unknown equipment on its own.
+- `FeedbackItem` verifies a write actually took effect at the device before
+  reporting success upstream.
+- Services run unprivileged. Discovery requests `CAP_NET_RAW` explicitly rather
+  than running as root.
+
+## Licence
+
+Apache-2.0. Dependency licences — including three copyleft protocol stacks that
+are deliberately isolated into out-of-process driver hosts — are catalogued in
+[`docs/licensing.md`](docs/licensing.md). Read it before adding a dependency.

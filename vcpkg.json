@@ -1,0 +1,61 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "otgate",
+  "version": "0.1.0",
+  "description": "OT Data Gateway - industrial vertical integration gateway",
+  "homepage": "https://github.com/ms7outlook/Tt2",
+  "license": "Apache-2.0",
+  "$comment": [
+    "This manifest is the portable/reproducible route and the only practical route",
+    "for the Windows Connector (OPC Classic DA/HDA/A&E). On Linux the default is",
+    "OTGATE_DEPS_MODE=auto, which prefers distro packages - building every",
+    "dependency from source costs roughly 40 minutes on a 4-core machine.",
+    "",
+    "Copyleft protocol stacks (libiec61850, lib60870, BACnet Stack) are",
+    "deliberately ABSENT here. They are consumed only by out-of-process driver",
+    "hosts so they are never linked into the gateway. See docs/licensing.md."
+  ],
+  "dependencies": [
+    "fmt",
+    "spdlog",
+    "nlohmann-json",
+    "yaml-cpp"
+  ],
+  "features": {
+    "tests": {
+      "description": "Unit, contract and integration test suites",
+      "dependencies": [ "catch2" ]
+    },
+    "repository": {
+      "description": "MongoDB model store and historian (task 3)",
+      "dependencies": [ "mongo-cxx-driver" ]
+    },
+    "scripting": {
+      "description": "Embedded Lua host for ActionItem/GenericItem (task 10)",
+      "dependencies": [ "lua", "sol2" ]
+    },
+    "opcua": {
+      "description": "OPC UA client driver and northbound server (tasks 6, 7)",
+      "dependencies": [
+        { "name": "open62541", "features": [ "openssl" ] }
+      ]
+    },
+    "modbus": {
+      "description": "Modbus TCP/RTU driver (task 6)",
+      "dependencies": [ "libmodbus" ]
+    },
+    "mqtt": {
+      "description": "MQTT and Sparkplug B (task 13)",
+      "dependencies": [ "paho-mqttpp3" ]
+    },
+    "kafka": {
+      "description": "Kafka datasource (task 13)",
+      "dependencies": [ "librdkafka" ]
+    },
+    "webapi": {
+      "description": "REST and WebSocket API (task 11)",
+      "dependencies": [ "boost-beast", "boost-asio" ]
+    }
+  },
+  "default-features": [ "tests" ]
+}

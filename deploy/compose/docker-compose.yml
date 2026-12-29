@@ -1,0 +1,87 @@
+# Local development stack.
+#
+#   docker compose up -d mongodb      # just the repository, for unit/integration work
+#   docker compose --profile sim up -d  # add device simulators
+#   docker compose --profile full up -d # the whole gateway
+#
+# The gateway service definitions are commented out until the components they
+# run actually exist (tasks 4-7); bringing up a container that immediately logs
+# "not implemented" is noise.
+
+name: otgate
+
+services:
+  # ---------------------------------------------------------------------
+  # Repository
+  # ---------------------------------------------------------------------
+  mongodb:
+    image: mongo:7.0
+    container_name: otgate-mongodb
+    # IMPORTANT: a single-node REPLICA SET, not a standalone mongod.
+    # Change streams - which the Core uses to push configuration deltas to
+    # Connectors - and multi-document transactions both require a replica set.
+    # A standalone instance accepts writes happily and then fails the moment
+    # anything calls watch(), which would surface as "config never reaches the
+    # Connector" rather than as an obvious error.
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+    healthcheck:
+      # Initiates the replica set on first start, then reports healthy once the
+      # node is PRIMARY. Idempotent: re-running initiate on an initialised set
+      # throws, which the catch swallows.
+      test: >-
+        mongosh --quiet --eval '
+          try { rs.status().ok }
+          catch (e) { rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]}).ok }
+        ' | grep -q 1
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  # ---------------------------------------------------------------------
+  # Device simulators - what the integration suite reads and writes against.
+  # ---------------------------------------------------------------------
+  modbus-sim:
+    # Modbus has no self-description, so the integration tests pin a known
+    # register map here and the Modbus driver is validated against it.
+    image: oitc/modbus-server:latest
+    container_name: otgate-modbus-sim
+    profiles: ["sim", "full"]
+    ports:
+      - "127.0.0.1:5020:5020"
+    command: ["-f", "/app/modbus_server.json"]
+
+  opcua-sim:
+    # Stands in for a self-describing endpoint: the discovery tests browse this
+    # and assert that SourceItems are materialised automatically.
+    image: ghcr.io/umati/sample-server:main
+    container_name: otgate-opcua-sim
+    profiles: ["sim", "full"]
+    ports:
+      - "127.0.0.1:4840:4840"
+
+  # ---------------------------------------------------------------------
+  # Gateway components (enabled as each task lands)
+  # ---------------------------------------------------------------------
+  # core:
+  #   build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: core }
+  #   depends_on: { mongodb: { condition: service_healthy } }
+  #   profiles: ["full"]
+  #
+  # connector:
+  #   build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: connector }
+  #   depends_on: [core]
+  #   profiles: ["full"]
+  #
+  # server:          # northbound OPC UA - the one endpoint SAP/MES connects to
+  #   build: { context: ../.., dockerfile: deploy/docker/Dockerfile, target: server }
+  #   ports: ["4841:4841"]
+  #   depends_on: [core]
+  #   profiles: ["full"]
+
+volumes:
+  mongodb-data:
