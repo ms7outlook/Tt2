@@ -49,3 +49,8 @@ compile_commands.json
 *.p12
 *.pfx
 /pki/
+
+# mongo-cxx-driver's install rules write this next to wherever cmake --install
+# was run from. tools/install_mongocxx.sh now installs from a scratch directory,
+# but an older checkout or a manual build will still drop one here.
+mongocxx_install_manifest.txt

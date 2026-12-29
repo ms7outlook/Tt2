@@ -97,6 +97,29 @@ cmake --build build -j"$(nproc)"
 ctest --preset unit
 ```
 
+### The MongoDB backend
+
+`mongo-cxx-driver` is not packaged on Ubuntu, so it is built once into a prefix:
+
+```bash
+sudo apt-get install -y libmongoc-dev libbson-dev
+tools/install_mongocxx.sh                 # /usr/local, or pass a prefix
+```
+
+The version is pinned at `r3.10.2` and the pairing matters: mongocxx checks the
+`libmongoc` it was built against, and r3.11+ wants 1.28, which is newer than
+Ubuntu 24.04 ships. Bump both together or not at all.
+
+Without it the build still succeeds — CMake reports the driver as missing,
+forces `OTGATE_WITH_MONGODB=OFF`, and the in-memory reference stores cover the
+whole repository interface, so `ctest --preset unit` stays green. Only the
+integration suite needs a database:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml up -d --wait mongodb
+ctest --test-dir build -L integration
+```
+
 Dependency resolution prefers platform packages and falls back to `FetchContent`
 for the few that are not packaged (`OTGATE_DEPS_MODE=auto`, the default).
 Building everything from source costs roughly 40 minutes on four cores, which is
@@ -132,7 +155,7 @@ apps/       core · connector · relay · server · webapi · cli
 ui/         browser engineering client
 profiles/   device profiles for non-self-describing protocols (Modbus)
 deploy/     Dockerfiles and compose stacks
-tests/      unit · contract (every driver must pass) · integration
+tests/      unit · contract (assertions shared across suites) · integration
 tools/      code generators
 docs/       architecture · object model · drivers · licensing
 ```

@@ -94,6 +94,14 @@ enum class Severity : std::uint8_t { Good = 0, Uncertain = 1, Bad = 2 };
 /// never parsed, and never crosses the wire as semantics; the code is the
 /// semantics. Keeping detail optional means the common Good path allocates
 /// nothing.
+// The NOLINT suppresses a false positive, not a real risk: clang's static
+// analyzer does not model std::variant alternatives, so reading the Status
+// alternative out of Result<T>::storage_ looks to it like copying an
+// uninitialized object. It reports that against this class rather than against
+// the read, which is why the suppression is here. A defaulted constructor
+// cannot leave code_ uninitialized - it has a default member initializer - so
+// nothing real is being hidden.
+// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
 class Status {
 public:
     constexpr Status() noexcept = default;

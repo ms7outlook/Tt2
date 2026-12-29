@@ -23,6 +23,10 @@ env:
     libyaml-cpp-dev
     libssl-dev
 
+  # Pinned in tools/install_mongocxx.sh too; repeated here only as a cache key,
+  # so bumping it there invalidates the cache.
+  MONGOCXX_VERSION: r3.10.2
+
 jobs:
   format:
     name: clang-format
@@ -76,6 +80,10 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq ${{ env.APT_DEPS }}
 
+      # MongoDB is deliberately off here. This matrix is four configurations and
+      # mongo-cxx-driver is not packaged, so building it four times to compile
+      # code that the `integration` job compiles and then actually exercises
+      # would cost minutes per run for no extra coverage.
       - name: Configure
         run: |
           if [[ "${{ matrix.compiler }}" == "clang" ]]; then
@@ -83,6 +91,7 @@ jobs:
           fi
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DOTGATE_WITH_MONGODB=OFF \
             -DOTGATE_WARNINGS_AS_ERRORS=ON
 
       - name: Build
@@ -122,6 +131,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
+            -DOTGATE_WITH_MONGODB=OFF \
             -DOTGATE_ENABLE_ASAN=ON \
             -DOTGATE_ENABLE_UBSAN=ON \
             -DOTGATE_WARNINGS_AS_ERRORS=ON
@@ -136,6 +146,63 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build --output-on-failure -L unit -j"$(nproc)"
 
+  integration:
+    name: integration (MongoDB)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ${{ env.APT_DEPS }} libmongoc-dev libbson-dev
+
+      # mongo-cxx-driver is not packaged on Ubuntu and takes a few minutes to
+      # build, so the prefix is cached on the pinned version. The install script
+      # short-circuits when the cache restored a usable one.
+      - name: Cache mongo-cxx-driver
+        id: mongocxx-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/mongocxx
+          key: mongocxx-${{ env.MONGOCXX_VERSION }}-ubuntu-24.04
+
+      - name: Install mongo-cxx-driver
+        run: tools/install_mongocxx.sh "$HOME/.local/mongocxx"
+
+      # The same definition developers use locally, rather than a second
+      # service: block that could drift from it. --wait blocks on the compose
+      # healthcheck, which is what initiates the single-node replica set.
+      - name: Start MongoDB
+        run: docker compose -f deploy/compose/docker-compose.yml up -d --wait mongodb
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_PREFIX_PATH="$HOME/.local/mongocxx" \
+            -DOTGATE_WITH_MONGODB=ON \
+            -DOTGATE_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+
+      # Both labels: the unit suite has to pass against the same build that has
+      # the MongoDB backend compiled in, or a backend-only compile break would
+      # only show up here.
+      - name: Test
+        env:
+          LD_LIBRARY_PATH: /home/runner/.local/mongocxx/lib
+        run: ctest --test-dir build --output-on-failure -j"$(nproc)"
+
+      - name: MongoDB logs on failure
+        if: failure()
+        run: docker logs otgate-mongodb --tail 200
+
+      - name: Stop MongoDB
+        if: always()
+        run: docker compose -f deploy/compose/docker-compose.yml down -v
+
   tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04
@@ -145,13 +212,39 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ${{ env.APT_DEPS }} clang-tidy-18
+          sudo apt-get install -y -qq ${{ env.APT_DEPS }} clang-tidy-18 \
+            libmongoc-dev libbson-dev
           sudo update-alternatives --install /usr/bin/clang-tidy clang-tidy \
             /usr/bin/clang-tidy-18 100
 
+      # The MongoDB backend is the newest and most pointer-heavy code in the
+      # repository, so it is exactly what clang-tidy should be looking at; the
+      # cache makes including it nearly free.
+      - name: Cache mongo-cxx-driver
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/mongocxx
+          key: mongocxx-${{ env.MONGOCXX_VERSION }}-ubuntu-24.04
+
+      - name: Install mongo-cxx-driver
+        run: tools/install_mongocxx.sh "$HOME/.local/mongocxx"
+
       # clang-tidy needs compile_commands.json, so configure but do not build.
+      #
+      # With clang, NOT the default gcc: clang-tidy reads the recorded compile
+      # flags verbatim, and a gcc-configured build records gcc-only warnings
+      # (-Wduplicated-branches, -Wlogical-op, -Wuseless-cast) that clang then
+      # rejects as unknown-warning-option. Every file would fail for a reason
+      # that has nothing to do with the code.
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_PREFIX_PATH="$HOME/.local/mongocxx" \
+            -DOTGATE_WITH_MONGODB=ON
 
       - name: Run clang-tidy
         run: |

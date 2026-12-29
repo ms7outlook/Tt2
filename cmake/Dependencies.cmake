@@ -135,6 +135,45 @@ otgate_require(yaml-cpp
     OPTIONS        YAML_CPP_BUILD_TESTS=OFF YAML_CPP_BUILD_TOOLS=OFF
 )
 
+# ---------------------------------------------------------------------------
+# Repository backend.
+# ---------------------------------------------------------------------------
+# mongo-cxx-driver is not packaged on Ubuntu (only the C driver, libmongoc, is),
+# and building it through FetchContent inside this project fights its own
+# install logic. tools/install_mongocxx.sh builds and installs a pinned release
+# to /usr/local instead; this only looks for it. If it is absent the build still
+# succeeds with the in-memory repository, which is why this is a soft failure
+# rather than a FATAL_ERROR.
+if(OTGATE_WITH_MONGODB)
+    find_package(mongocxx QUIET)
+    find_package(bsoncxx QUIET)
+    if(TARGET mongo::mongocxx_shared AND TARGET mongo::bsoncxx_shared)
+        # The config exports versioned target names; alias them so the rest of
+        # the build does not care whether it got the shared or static variant.
+        if(NOT TARGET mongo::mongocxx)
+            add_library(mongo::mongocxx ALIAS mongo::mongocxx_shared)
+        endif()
+        if(NOT TARGET mongo::bsoncxx)
+            add_library(mongo::bsoncxx ALIAS mongo::bsoncxx_shared)
+        endif()
+        message(STATUS "otgate dep: mongo-cxx-driver -> system")
+    elseif(TARGET mongo::mongocxx_static AND TARGET mongo::bsoncxx_static)
+        if(NOT TARGET mongo::mongocxx)
+            add_library(mongo::mongocxx ALIAS mongo::mongocxx_static)
+        endif()
+        if(NOT TARGET mongo::bsoncxx)
+            add_library(mongo::bsoncxx ALIAS mongo::bsoncxx_static)
+        endif()
+        message(STATUS "otgate dep: mongo-cxx-driver -> system (static)")
+    else()
+        message(WARNING
+            "otgate dep: mongo-cxx-driver not found; building without the "
+            "MongoDB repository backend. Run tools/install_mongocxx.sh to add "
+            "it, or pass -DOTGATE_WITH_MONGODB=OFF to silence this.")
+        set(OTGATE_WITH_MONGODB OFF CACHE BOOL "" FORCE)
+    endif()
+endif()
+
 if(OTGATE_BUILD_TESTS)
     otgate_require(Catch2
         PACKAGE Catch2

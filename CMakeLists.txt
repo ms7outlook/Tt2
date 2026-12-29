@@ -52,6 +52,13 @@ option(OTGATE_ENABLE_TSAN       "Enable ThreadSanitizer"           OFF)
 option(OTGATE_ENABLE_COVERAGE   "Enable coverage instrumentation"  OFF)
 option(OTGATE_CLANG_TIDY        "Run clang-tidy during the build"  OFF)
 
+# MongoDB is the production repository backend, but the aggregate maths and the
+# in-memory stores are deliberately free of it, so the model and history
+# contracts can be tested - and a small single-panel gateway shipped - without a
+# database. Defaults on where mongo-cxx-driver is installed; see
+# tools/install_mongocxx.sh.
+option(OTGATE_WITH_MONGODB      "Build the MongoDB repository backend" ON)
+
 # Per-driver switches. Tier 1 defaults on; the rest are enabled as they land.
 # Copyleft stacks (iec61850, iec104, bacnet) are built as out-of-process hosts
 # only - see docs/licensing.md before flipping any of them on.

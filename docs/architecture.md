@@ -166,18 +166,64 @@ MongoDB, for both the model and history.
   to push configuration deltas to Connectors. This is why the development stack
   runs a single-node replica set: change streams and transactions both require
   one, and a standalone `mongod` fails only at `watch()` time.
-- **History** — time-series collections keyed `meta = {objectId}`,
-  `t = sourceTimestamp`, granularity by rate class.
+- **History** — `history.samples`, a **regular collection**, not a MongoDB
+  time-series collection. Time-series buys roughly an order of magnitude in
+  storage density and forbids unique indexes, and idempotent writes are not
+  negotiable here: a Connector replaying its store-and-forward buffer after a
+  reconnect cannot know how much of its last batch landed, so a duplicate-
+  tolerant archive would quietly double-count every value in the overlap and
+  every aggregate over that window would be wrong. The `_id` is therefore the
+  composite `{o: objectId, t: sourceMillis, ns: subMillisNanos}`, and
+  uniqueness comes free from the mandatory `_id` index. A large archive is
+  recoverable; a wrong one is not.
+
+  A secondary index on `{"_id.o": 1, "_id.t": 1}` carries range reads: MongoDB
+  compares a document `_id` as a whole and cannot serve a range on `_id.t` from
+  the `_id` index alone.
+- **Sub-millisecond precision** — BSON `Date` is millisecond-resolution, which
+  would silently collide two samples of a fast signal inside the same
+  millisecond. The remainder is stored alongside it as `_id.ns`, range filters
+  run at millisecond granularity so they use the index, and the bounds are
+  narrowed exactly in C++. A page cursor is set from what the *database*
+  returned rather than from what survived that narrowing — otherwise a page
+  whose samples were all trimmed at a boundary would look like the end of the
+  series and a paged export would stop early.
+- **`erase()` rounds inward.** Where a requested range falls mid-millisecond it
+  deletes slightly less than asked rather than slightly more: deleting too
+  little is recoverable, deleting a sample the operator did not ask about is
+  not.
 - **Write path** — lock-free ring per Connector session → batching writer
-  (bounded by both batch size *and* linger time) → bulk unordered insert.
-  Backpressure propagates to the Connector's store-and-forward buffer, which
-  spills to disk rather than dropping values.
+  (bounded by both batch size *and* linger time) → bulk unordered insert, with
+  duplicate keys from a replay resolved by upserting just the conflicting
+  samples. Backpressure propagates to the Connector's store-and-forward buffer,
+  which spills to disk rather than dropping values. A full queue is refused
+  **all-or-nothing**, so the Connector's buffer still knows it owns every sample
+  in the rejected batch.
 - **Deadband / exception reporting** per tag, absolute or percent, plus a
   max-time-without-sample heartbeat. This is what keeps "archive everything in
   real time" affordable at scale.
-- **Read path** — raw plus `Interpolative / Average / Min / Max / Count /
-  TimeAverage`, served from one implementation to both UA HA clients and the
-  REST API, so the two cannot disagree.
+- **Read path** — raw plus `Interpolative / Average / TimeAverage / Min / Max /
+  Count / Delta / PercentGood`, computed by one free function
+  (`repository::computeAggregate`) rather than by a `$group` pipeline. A
+  pipeline would be faster and would also be a *second* implementation of the
+  aggregate semantics; a divergence between it and the reference store would be
+  invisible on a trend. Industrial data is exception-reported, so the
+  aggregates are time-weighted over how long each value *held*, and the sample
+  immediately before the window is fetched as the leading edge — without it
+  every windowed average starts from a hole.
+- **Subtree queries** are anchored regexes on the indexed `path` field. A
+  string-prefix range would match a sibling (`/Plant` capturing `/PlantB`); a
+  segment-array match would need one index per depth.
+
+Two backends implement these interfaces: `MemoryModelStore`/`MemoryHistoryStore`
+(the reference implementation, used by the Core's tests and by anything that
+needs a repository without a database) and the mongocxx backend behind a pimpl,
+so nothing above this layer includes a driver header. Both are held to the
+*same* executable assertions in `tests/contract/store_contract.cpp` — the unit
+suite runs them against the reference stores, the integration suite against a
+real MongoDB container. Writing the assertions twice would guarantee the two
+eventually drift, and a drift here does not announce itself: it produces an
+archive that is quietly different depending on which backend is deployed.
 
 Scaling is MongoDB's: replica sets for redundancy, sharding for growth.
 

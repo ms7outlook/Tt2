@@ -30,6 +30,23 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
         -Wlogical-op
         -Wuseless-cast
     )
+
+    # GCC 12-13 report a bogus -Warray-bounds inside fmt's Dragon4
+    # float-formatting path (fmt::detail::bigint::assign -> memory_buffer::grow)
+    # once it is inlined into one of our translation units at -O2. The
+    # diagnostic is attributed to the inlining site, so neither -isystem nor a
+    # pragma in our code suppresses it, and it fires in every TU that formats a
+    # double - which, with spdlog, is most of them.
+    #
+    # Not a blanket suppression: it is scoped to optimised builds under affected
+    # GCC only, so Debug (the inner loop) and clang keep the check, and it goes
+    # away when the toolchain moves past fmt 9 / GCC 13.
+    if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+        list(APPEND _otgate_gcc_clang_warnings
+            "$<$<NOT:$<CONFIG:Debug>>:-Wno-array-bounds>"
+            "$<$<NOT:$<CONFIG:Debug>>:-Wno-stringop-overflow>"
+        )
+    endif()
 endif()
 
 if(MSVC)

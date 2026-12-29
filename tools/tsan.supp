@@ -1,0 +1,22 @@
+# ThreadSanitizer suppressions.
+#
+# ONLY for libraries we do not build and therefore cannot instrument. Nothing
+# in otgate's own code belongs here: a race we own gets fixed, not suppressed.
+#
+# mongo-c-driver / libbson come from the system (or from a prefix built by
+# tools/install_mongocxx.sh) without -fsanitize=thread. TSan cannot see the
+# happens-before edges inside an uninstrumented shared object, so every exchange
+# between the driver's background topology-monitor threads and the calling
+# thread looks like a race - typically reported as `bson_destroy` on the main
+# thread against a `memcpy` in `mongoc_server_monitor_run_as_rtt`. The reports
+# name our call site only because it is the caller; the two racing accesses are
+# both inside the driver.
+#
+# The unit suite - which is where otgate's own concurrency lives (the history
+# writer's producer threads, the model store's watcher dispatch) - links none of
+# this and runs clean under TSan with no suppressions at all. Check there first
+# if a report looks like ours.
+race:libbson-1.0.so
+race:libmongoc-1.0.so
+called_from_lib:libbson-1.0.so
+called_from_lib:libmongoc-1.0.so

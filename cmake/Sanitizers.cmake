@@ -20,6 +20,12 @@ endif()
 
 if(OTGATE_ENABLE_TSAN)
     list(APPEND _otgate_san_flags -fsanitize=thread -fno-omit-frame-pointer)
+
+    # Suppressions for uninstrumented third-party shared objects only; see the
+    # file. Exported for every test ctest runs, because a suppression list has
+    # to be in the environment of the process being traced, not of the build.
+    set(OTGATE_TSAN_SUPPRESSIONS "${CMAKE_SOURCE_DIR}/tools/tsan.supp"
+        CACHE FILEPATH "TSan suppression file")
 endif()
 
 if(_otgate_san_flags)

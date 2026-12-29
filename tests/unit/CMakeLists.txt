@@ -5,9 +5,14 @@ otgate_add_test(otgate_unit_tests
         test_timestamp.cpp
         test_variant.cpp
         test_model.cpp
+        test_aggregate.cpp
+        test_memory_store.cpp
+        ${OTGATE_TESTS_ROOT}/contract/store_contract.cpp
+        test_history_writer.cpp
     LIBS
         otgate::otgate_common
         otgate::otgate_core_model
+        otgate::otgate_repository
     LABELS
         unit
 )
