@@ -25,3 +25,8 @@ endif()
 if(OTGATE_DRIVER_MODBUS)
     otgate_add_driver_subdir(modbus)
 endif()
+
+# The mock driver. Always built: the Connector, the Core and the end-to-end
+# suite are all developed against it, and it is the only driver whose values are
+# predictable enough to assert on exactly.
+otgate_add_driver_subdir(mock)

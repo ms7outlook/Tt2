@@ -131,7 +131,7 @@ gap that makes people distrust writing from ERP in the first place.
 
 ## Driver SPI
 
-One interface, `libs/driver-sdk/include/otgate/driver/IDriver.hpp`. Capabilities
+One interface, `libs/driver-sdk/include/otgate/driver/driver.hpp`. Capabilities
 are declared, not assumed, so the Connector knows whether to subscribe or poll
 and whether history and writes are available.
 
@@ -142,7 +142,77 @@ touches the Core.**
 Freezing this interface is the schedule-critical milestone: before it, driver
 work is blocked; after it, every driver is independent, parallel work.
 
+### The boundary is plain C
+
+What a driver author *writes* is modern C++: subclass `DriverBase`, implement
+`IDriver`, and invoke `OTGATE_DRIVER_EXPORT(MyDriver)` once at global scope. The
+whole of `drivers/mock/src/module.cpp` is three lines.
+
+What *crosses* the `dlopen` boundary is C99:
+
+```c
+const otgate_driver_descriptor* otgate_driver_entry(void);
+```
+
+a versioned table of function pointers over opaque handles and POD structs,
+declared in `abi.h` — the only header a third party has to match.
+
+This is not ceremony. A C++ abstract class with `std::string` and `std::vector`
+in its signatures is **not** ABI-stable across a module boundary: libstdc++ and
+libc++ lay them out differently, and so do two libstdc++ builds that disagree
+about `_GLIBCXX_USE_CXX11_ABI`. A module built with the wrong one loads
+successfully and then corrupts memory — the worst possible failure mode, because
+it appears as data corruption in an unrelated subsystem weeks later. The C
+boundary costs a thin translation layer forever and buys an interface that does
+not have to break for any toolchain, the Windows Connector cross-build included.
+
+Three rules make it work:
+
+- **`vtable_size` comes first in the table.** An entry added after the last
+  mandatory one is checked against that size at its call site before being read,
+  so growing the table is backwards compatible and does *not* bump
+  `OTGATE_DRIVER_ABI_VERSION`. A host that demanded `sizeof(vtable)` would turn
+  every later addition into a breaking change for every driver already shipped;
+  `test_driver_sdk.cpp` asserts that an older, shorter table still loads.
+- **Lifetimes are stated, not inferred.** Arguments the host passes in are
+  borrowed for that call only; data a driver hands back stays valid until the
+  next call on the same instance. A driver that needs to keep an address copies
+  it.
+- **Exceptions never reach C.** The shim `OTGATE_DRIVER_EXPORT` emits catches
+  everything and converts it to a `Status` — `std::bad_alloc` to
+  `BadOutOfMemory`, anything else to `BadInternalError` carrying `what()`.
+  A protocol stack that throws cannot unwind through a C frame.
+
+### Threading
+
+**One thread per `Datasource`.** Every `IDriver` call and every `DataCallback`
+runs on it, so a driver needs no internal locking. `state()` is the single
+exception and must read an atomic, because the host polls it from elsewhere.
+
+A driver whose protocol library has its own event loop — open62541 needs
+`UA_Client_run_iterate`, paho delivers on a thread it owns — gets that thread
+through `service(budget)`, which the Connector calls once per worker iteration
+while connected. A driver may deliver values from inside it. Without that entry
+point the threading contract would be unimplementable for every asynchronous
+protocol, which is exactly the kind of gap building the Connector against the
+interface is meant to find before it freezes.
+
+### The contract suite
+
+`tests/contract/driver_contract.cpp` is the suite every driver must satisfy —
+23 checks covering connect/disconnect idempotence, browse paging and
+cycle-safety, one value per node in request order, per-item write status,
+subscribe delivery and replacement, and **declared capabilities matching actual
+behaviour**. A driver that claims `subscribe` and delivers nothing fails.
+
+It runs twice against `drivers/mock`: once linked directly, once `dlopen`'d
+through `DriverRegistry`. The second run is what makes the C boundary more than
+an assertion — `nm -D` on the built module shows exactly one defined `otgate`
+symbol (`otgate_driver_entry`) and zero undefined ones, so it genuinely resolves
+nothing from the host.
+
 ### In-process and out-of-process hosting
+
 
 A Connector can host a driver as a `dlopen`'d module or as a separate child
 process speaking the same wire protocol. Three independent reasons:
@@ -157,6 +227,123 @@ process speaking the same wire protocol. Three independent reasons:
    not a parallel codebase.
 3. **Fault isolation.** A segfault in one vendor's protocol stack must not take
    down a Connector serving forty other devices.
+
+## Wire protocol
+
+`libs/wire` carries Core ↔ Connector ↔ Relay traffic over **one TCP port**.
+
+### Who dials whom, and why
+
+**The Connector listens; the Core dials in.** This looks backwards — the
+Connector is the data producer — and it is the shape inmation uses, for a reason
+that has nothing to do with data flow and everything to do with firewalls. A
+plant network with forty Connectors needs *one* inbound rule per Connector and
+none outbound, rather than forty outbound rules reviewed by a security team that
+reasonably dislikes plant equipment initiating connections.
+
+It also means a Connector keeps producing and spooling with no Core at all,
+which is what makes the Core restartable without a maintenance window.
+
+### Framing
+
+24-byte header, little-endian, written field by field — a protocol's bytes are
+not a struct's bytes:
+
+| Field | Bytes | Notes |
+|---|---|---|
+| magic | 4 | `OTGW`. Checked first, so an HTTP request or a TLS hello on the port costs one comparison |
+| version | 2 | |
+| type | 2 | `MessageType` |
+| codec | 1 | `None` / `Deflate` / `Zstd` |
+| flags | 1 | continued, ack-requested |
+| body length | 4 | on-the-wire bytes |
+| plain length | 4 | decompressed bytes |
+| crc32c | 4 | Castagnoli, over the body as sent |
+| reserved | 2 | |
+
+Every bound is checked **before anything is allocated from it**: an oversized
+body length, a decompression bomb in the plain length, two lengths that
+disagree on an uncompressed frame, an unknown codec. A reader that trusted a
+length field would let a 24-byte header make it allocate 4 GiB — the cheapest
+denial of service there is against a service listening on a plant network. The
+CRC is verified *before* decompressing, for the same reason. `test_wire.cpp`
+feeds it every truncation and each of those corruptions.
+
+### Two encodings, on purpose
+
+**Control messages** (`Hello`/`Welcome`, `ApplyConfig`/`ConfigAck`,
+`WriteRequest`/`WriteResponse`, `BrowseRequest`/`BrowseResponse`, `Ping`/`Pong`,
+`Bye`) use **MessagePack**. They are rare and benefit from being
+self-describing: a decoder ignores keys it does not know and defaults keys that
+are absent, so an older peer and a newer one interoperate without a flag. This
+is the thing Ignition got wrong — its WebSocket transport carries **Java
+serialization**, which couples the wire format to the runtime and is precisely
+why 8.3 needs `gateway.network.allowJavaSerialization=true` to talk to 8.1. No
+language-native encoding appears anywhere in this protocol.
+
+**Value batches** use a packed **columnar** layout, because they are the hot
+path and a record per sample wastes most of its bytes on repetition:
+
+```
+u8  layout version
+varint sequence, varint datasource id, varint sample count
+[ object id column    ]  zigzag varint deltas
+[ source time column  ]  zigzag varint deltas
+[ server time column  ]  u8 mode: absent | same-as-source | explicit
+[ quality column      ]  run-length pairs
+[ value column        ]  one tagged value each
+```
+
+Repeated tag ids and monotonic timestamps collapse to one or two bytes each, and
+a batch of healthy samples is one quality run. `test_wire.cpp` asserts the
+claim rather than assuming it: 5000 samples compress to **under three bytes a
+sample**, all in. The integer tags carry the declared width (`SByte`, `Int16`,
+… `UInt64`) rather than a single signed/unsigned pair, because a value that goes
+out as an `SByte` and comes back as an `Int64` has lost the type the northbound
+UA address space declares for that node.
+
+A corrupt batch is refused whole. A quality run that does not cover exactly
+every sample is an error, not something to paper over: the failure mode of
+guessing is archiving bad readings as good ones.
+
+### Store and forward
+
+`Spool` is the buffer that makes an outage a delay instead of a gap: a bounded
+memory ring, spilling to disk segments, with a length and a CRC-32C per record
+so a torn tail from a power cut is truncated on reopen and everything before it
+survives. An industrial PC next to a line loses power as a matter of routine, so
+that is the expected case, not an exceptional one.
+
+Two decisions differ from inmation deliberately:
+
+- **A full spool refuses, all-or-nothing, and counts it.** inmation's
+  store-and-forward buffer defaults to 20 GB and *purges the oldest records*
+  when full; its own documentation says purged data is lost. Backpressure an
+  operator can alarm on beats data loss discovered months later in a report
+  nobody can reconcile. The refusal counter is logged on shutdown.
+- **The acknowledgement watermark is written *after* the records it covers are
+  deleted.** The other order risks a crash in between leaving a watermark that
+  hides records still on disk — a permanent gap. This way the worst case is a
+  replay, which the archive's unique composite `_id` absorbs. Duplicates are
+  recoverable; gaps are not.
+
+A batch is released only when the Core reports it **durable**, not when it is
+received. A Core that acked on receipt would let the spool drop its copy before
+MongoDB had it.
+
+### Session
+
+Handshake with a timeout, heartbeats that close the link after two missed
+replies, and reconnect with exponential backoff plus ±20% jitter so a Core
+restart does not bring every Connector back on the same millisecond.
+
+One asymmetry worth stating, because getting it wrong costs an outage: **backoff
+applies only to the side that dials.** The Connector is a listener whose
+acceptor never stopped listening, so delaying its next `accept()` only holds a
+returning Core in the TCP backlog — its connect succeeds and then nothing
+answers it. For the same reason, a `Bye` carrying `reconnecting = false` retires
+a *dialler*; a listener that honoured it would be unreachable until someone
+restarted it, while still spooling with nowhere to send.
 
 ## Repository
 

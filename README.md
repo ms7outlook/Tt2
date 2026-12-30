@@ -160,15 +160,70 @@ tools/      code generators
 docs/       architecture · object model · drivers · licensing
 ```
 
+## Writing a driver
+
+The plugin interface is frozen. A new protocol is a self-contained piece of
+work: implement `IDriver`, pass the contract suite, done — no Core changes, no
+coordination with anything else in flight.
+
+```cpp
+// drivers/mything/include/otgate/drivers/mything_driver.hpp
+class MyThingDriver final : public otgate::driver::DriverBase {
+public:
+    [[nodiscard]] otgate::driver::DriverInfo info() const override;
+    [[nodiscard]] otgate::Status connect(const otgate::driver::ConnectionConfig&) override;
+    [[nodiscard]] otgate::Status disconnect() override;
+    [[nodiscard]] otgate::Result<std::vector<otgate::VQT>> read(
+        std::span<const otgate::driver::NodeRef>) override;
+    // ... plus whatever your declared capabilities promise
+};
+```
+
+```cpp
+// drivers/mything/src/module.cpp — the entire boundary
+#include "otgate/driver/export.hpp"
+#include "otgate/drivers/mything_driver.hpp"
+
+OTGATE_DRIVER_EXPORT(::otgate::drivers::MyThingDriver)
+```
+
+```cmake
+# drivers/mything/CMakeLists.txt
+otgate_add_driver(mything ID mything SOURCES src/mything_driver.cpp src/module.cpp
+                  LIBS SomeProtocol::SomeProtocol)
+```
+
+Then run the contract suite against it. It is not a formality — it checks that
+your *declared capabilities match your actual behaviour*, that browse
+terminates, that `read` returns exactly one value per node in request order,
+that `write` reports status per item, and that failures come back as a `Status`
+rather than as an exception.
+
+`drivers/mock` is the worked example, and deliberately exercises every corner of
+the interface: scriptable values, configurable latency, injected failures, and
+simulated faults. Copy it.
+
+What to be careful about:
+
+- **Capabilities are a promise.** Declaring `subscribe` and delivering nothing
+  fails the suite. Declare only what you implement; a driver that polls is a
+  perfectly good driver.
+- **One thread.** Every call arrives on the datasource thread, so you need no
+  locks — except `state()`, which must read an atomic. If your protocol library
+  has its own event loop, pump it in `service()`, which the Connector calls on
+  that thread.
+- **Borrowed in, stable out.** Arguments are valid for the call only. What you
+  return must stay valid until the next call on the same instance.
+
 ## Roadmap
 
 | # | Milestone | State |
 |---|---|---|
 | 1 | Foundation: build, CI, `libs/common` | **done** |
-| 2 | Object model (VQT, quality, inmation object types) | next |
-| 3 | MongoDB repository + historian | |
-| 4 | Driver SDK + wire protocol + Connector — **SPI freeze** | |
-| 5 | Core service | |
+| 2 | Object model (VQT, quality, inmation object types) | **done** |
+| 3 | MongoDB repository + historian | **done** |
+| 4 | Driver SDK + wire protocol + Connector — **SPI freeze** | **done** |
+| 5 | Core service | next |
 | 6 | OPC UA client + Modbus drivers | |
 | 7 | **Northbound OPC UA server — acceptance milestone** | |
 | 8 | `FeedbackItem` + verified write-back | |

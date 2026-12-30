@@ -81,6 +81,15 @@ enum class Severity : std::uint8_t { Good = 0, Uncertain = 1, Bad = 2 };
 /// Whether the code appears in the generated table.
 [[nodiscard]] bool isKnownStatus(StatusCode code) noexcept;
 
+/// The reverse of statusName: a symbolic name, or "0x80050000" / "2147811328",
+/// back to a code. Nullopt if the text is neither a known name nor a number.
+///
+/// Needed wherever a human writes a status code down - a driver's configured
+/// failure mode, a quality override in a config file, a REST query filtering on
+/// quality. Numeric forms are accepted too, because a device may report a
+/// vendor-specific code that is not in the UA table at all.
+[[nodiscard]] std::optional<StatusCode> parseStatusCode(std::string_view text) noexcept;
+
 /// "BadDeviceFailure (0x808B0000)" - for logs and diagnostics.
 [[nodiscard]] std::string toString(StatusCode code);
 

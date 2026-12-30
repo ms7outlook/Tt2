@@ -136,6 +136,73 @@ otgate_require(yaml-cpp
 )
 
 # ---------------------------------------------------------------------------
+# Networking and compression, for libs/wire.
+# ---------------------------------------------------------------------------
+# Asio header-only, taken from Boost where Boost is present (Ubuntu packages it
+# as part of libboost-dev) and from standalone asio otherwise. Declared rather
+# than assumed: the headers happened to be installed here as a transitive
+# dependency of something else, which is not a dependency - it is luck that
+# breaks on the next machine.
+#
+# Only the header-only core is used. Boost.Asio needs boost_system linked on
+# older Boosts; from 1.69 it is header-only, and Ubuntu 24.04 ships 1.83.
+find_package(Boost 1.74 QUIET COMPONENTS system)
+if(Boost_FOUND)
+    message(STATUS "otgate dep: asio -> boost ${Boost_VERSION}")
+    add_library(otgate_asio INTERFACE)
+    target_link_libraries(otgate_asio INTERFACE Boost::headers)
+    if(TARGET Boost::system)
+        target_link_libraries(otgate_asio INTERFACE Boost::system)
+    endif()
+    target_compile_definitions(otgate_asio INTERFACE
+        OTGATE_ASIO_BOOST=1
+        # No Boost.Asio handler tracking or deprecated interfaces: the latter
+        # compile but warn, and the warnings are errors here.
+        BOOST_ASIO_NO_DEPRECATED=1
+    )
+else()
+    otgate_require(asio
+        PACKAGE asio
+        TARGETS asio::asio
+        GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
+        GIT_TAG        asio-1-30-2
+    )
+    add_library(otgate_asio INTERFACE)
+    target_link_libraries(otgate_asio INTERFACE asio::asio)
+    target_compile_definitions(otgate_asio INTERFACE
+        OTGATE_ASIO_BOOST=0
+        ASIO_NO_DEPRECATED=1
+    )
+endif()
+add_library(otgate::asio ALIAS otgate_asio)
+
+# Compression for the wire protocol's value batches. Both are optional: the
+# codec is negotiated in the handshake, so a Connector built without zstd still
+# talks to a Core that has it - it just negotiates down. That is why these are
+# find_package and not otgate_require.
+find_package(PkgConfig QUIET)
+set(OTGATE_WITH_ZSTD OFF)
+if(PkgConfig_FOUND)
+    pkg_check_modules(ZSTD QUIET IMPORTED_TARGET libzstd)
+    if(TARGET PkgConfig::ZSTD)
+        set(OTGATE_WITH_ZSTD ON)
+        message(STATUS "otgate dep: zstd -> system ${ZSTD_VERSION}")
+    endif()
+endif()
+if(NOT OTGATE_WITH_ZSTD)
+    message(STATUS "otgate dep: zstd -> absent, wire negotiates deflate or none")
+endif()
+
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+    set(OTGATE_WITH_ZLIB ON)
+    message(STATUS "otgate dep: zlib -> system ${ZLIB_VERSION_STRING}")
+else()
+    set(OTGATE_WITH_ZLIB OFF)
+    message(STATUS "otgate dep: zlib -> absent, wire negotiates zstd or none")
+endif()
+
+# ---------------------------------------------------------------------------
 # Repository backend.
 # ---------------------------------------------------------------------------
 # mongo-cxx-driver is not packaged on Ubuntu (only the C driver, libmongoc, is),

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -77,6 +78,37 @@ std::string_view statusDescription(StatusCode code) noexcept {
 
 bool isKnownStatus(StatusCode code) noexcept {
     return lookup(code) != nullptr;
+}
+
+std::optional<StatusCode> parseStatusCode(std::string_view text) noexcept {
+    if (text.empty()) {
+        return std::nullopt;
+    }
+
+    // Names first, since that is what a human writes. Linear over 274 entries:
+    // this runs when a config is loaded, not per sample, and a second sorted
+    // index would have to be kept in step with the generated table.
+    for (const Entry& entry : kTable) {
+        if (entry.name == text) {
+            return static_cast<StatusCode>(entry.value);
+        }
+    }
+
+    // Then numbers, hex or decimal, so a vendor-specific code outside the UA
+    // table can still be written down.
+    std::uint32_t raw = 0;
+    const bool hex = text.starts_with("0x") || text.starts_with("0X");
+    const std::string_view digits = hex ? text.substr(2) : text;
+    if (digits.empty()) {
+        return std::nullopt;
+    }
+    const char* begin = digits.data();
+    const char* end = begin + digits.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, raw, hex ? 16 : 10);
+    if (ec != std::errc{} || ptr != end) {
+        return std::nullopt;
+    }
+    return static_cast<StatusCode>(raw);
 }
 
 std::string toString(StatusCode code) {

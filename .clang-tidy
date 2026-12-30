@@ -53,7 +53,21 @@ WarningsAsErrors: >
   concurrency-*,
   performance-move-const-arg
 
-HeaderFilterRegex: '.*/(libs|apps|drivers)/.*\.(hpp|h)$'
+# .hpp only, deliberately.
+#
+# The one .h in the tree is libs/driver-sdk/include/otgate/driver/abi.h, the C
+# plugin boundary, which a third party must be able to #include from C99. Its
+# snake_case names and typedef'd structs are the interface, not a style lapse,
+# so readability-identifier-naming and modernize-use-using have nothing useful
+# to say about it - and configuring exceptions for them would quietly weaken
+# those checks everywhere else. It is held to correctness by compiling under
+# -Werror on gcc and clang and by the ABI tests, which is what actually matters
+# for a frozen interface.
+#
+# llvm::Regex has no negative lookahead, so a .h exclusion cannot be expressed
+# here; if a second, genuinely-C++ .h ever appears, give it a .clang-tidy of
+# its own rather than widening this.
+HeaderFilterRegex: '.*/(libs|apps|drivers)/.*\.hpp$'
 
 CheckOptions:
   - key: readability-identifier-naming.NamespaceCase

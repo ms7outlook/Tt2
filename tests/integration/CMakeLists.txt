@@ -18,3 +18,23 @@ else()
     message(STATUS
         "otgate tests: MongoDB backend is off, skipping the repository integration suite")
 endif()
+
+# Connector <-> Core over a real TCP socket. Needs no external service: the
+# stub Core is in-process and the mock driver is a module this build produces,
+# so it runs anywhere - but it is labelled `integration` because it binds a
+# socket, spawns threads and takes seconds rather than milliseconds.
+otgate_add_test(otgate_integration_connector
+    SOURCES
+        test_connector_session.cpp
+    LIBS
+        otgate::otgate_common
+        otgate::otgate_core_model
+        otgate::otgate_connector_lib
+    LABELS
+        integration
+)
+target_compile_definitions(otgate_integration_connector PRIVATE
+    OTGATE_DRIVER_MODULE_DIR="${CMAKE_BINARY_DIR}/drivers"
+)
+# A dependency the linker cannot infer, because nothing links the module.
+add_dependencies(otgate_integration_connector otgate_driver_mock)

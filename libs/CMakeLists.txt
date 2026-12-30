@@ -11,3 +11,5 @@
 add_subdirectory(common)
 add_subdirectory(core-model)
 add_subdirectory(repository)
+add_subdirectory(driver-sdk)
+add_subdirectory(wire)

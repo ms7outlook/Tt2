@@ -13,13 +13,22 @@
     "",
     "Copyleft protocol stacks (libiec61850, lib60870, BACnet Stack) are",
     "deliberately ABSENT here. They are consumed only by out-of-process driver",
-    "hosts so they are never linked into the gateway. See docs/licensing.md."
+    "hosts so they are never linked into the gateway. See docs/licensing.md.",
+    "",
+    "boost-asio, zstd and zlib are core rather than optional because libs/wire",
+    "is the Core<->Connector link - every component needs it. zstd and zlib are",
+    "each optional at BUILD time (the frame codec is negotiated, so a Connector",
+    "without either still connects uncompressed), but a manifest build should",
+    "produce the full set rather than a quietly degraded one."
   ],
   "dependencies": [
     "fmt",
     "spdlog",
     "nlohmann-json",
-    "yaml-cpp"
+    "yaml-cpp",
+    "boost-asio",
+    "zstd",
+    "zlib"
   ],
   "features": {
     "tests": {
@@ -54,7 +63,7 @@
     },
     "webapi": {
       "description": "REST and WebSocket API (task 11)",
-      "dependencies": [ "boost-beast", "boost-asio" ]
+      "dependencies": [ "boost-beast" ]
     }
   },
   "default-features": [ "tests" ]
