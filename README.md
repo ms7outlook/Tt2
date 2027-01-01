@@ -223,8 +223,8 @@ What to be careful about:
 | 2 | Object model (VQT, quality, inmation object types) | **done** |
 | 3 | MongoDB repository + historian | **done** |
 | 4 | Driver SDK + wire protocol + Connector — **SPI freeze** | **done** |
-| 5 | Core service | next |
-| 6 | OPC UA client + Modbus drivers | |
+| 5 | Core service | **done** |
+| 6 | OPC UA client + Modbus drivers | next |
 | 7 | **Northbound OPC UA server — acceptance milestone** | |
 | 8 | `FeedbackItem` + verified write-back | |
 | 9 | Auto-discovery pipeline | |

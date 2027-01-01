@@ -12,6 +12,7 @@ otgate_add_test(otgate_unit_tests
         test_driver_sdk.cpp
         ${OTGATE_TESTS_ROOT}/contract/driver_contract.cpp
         test_wire.cpp
+        test_core_engine.cpp
     LIBS
         otgate::otgate_common
         otgate::otgate_core_model
@@ -19,6 +20,7 @@ otgate_add_test(otgate_unit_tests
         otgate::otgate_driver_sdk
         otgate::otgate_driver_mock_lib
         otgate::otgate_wire
+        otgate::otgate_core_engine
     LABELS
         unit
 )

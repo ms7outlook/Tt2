@@ -504,6 +504,37 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
 
     // --- writing ---------------------------------------------------------
 
+    /// Close the socket, the acceptor and every timer. MUST run on the
+    /// io_context: see ~Session for why. Idempotent, so it is safe from both
+    /// the posted teardown and ~Impl.
+    void teardown() noexcept {
+        try {
+            otgate_error_code ec;
+            socket.close(ec);
+            acceptor.close(ec);
+            handshakeTimer.cancel();
+            heartbeatTimer.cancel();
+            reconnectTimer.cancel();
+        } catch (...) {
+            // Called from a destructor and from a posted handler; neither may
+            // throw. A socket that could not be closed is released by the
+            // kernel when the process exits anyway.
+        }
+    }
+
+    ~Impl() {
+        // Reached only when the last handler holding this Impl has released it,
+        // so nothing can be inside an async operation on these sockets now.
+        // This is the path that actually closes when the io_context stopped
+        // before ~Session's post could run.
+        teardown();
+    }
+
+    Impl(const Impl&) = delete;
+    Impl& operator=(const Impl&) = delete;
+    Impl(Impl&&) = delete;
+    Impl& operator=(Impl&&) = delete;
+
     void enqueue(std::vector<std::byte> bytes) {
         bool startWrite = false;
         {
@@ -900,25 +931,28 @@ Session::~Session() {
     // callback safe rather than a use-after-free.
     impl_->stopping.store(true);
 
-    // Nothing escapes a destructor. An exception here would call
-    // std::terminate, turning an orderly shutdown into a crash - and on a
-    // Connector that means exiting with the spool unflushed, which costs real
-    // samples. Asio's timer cancel() is noexcept in the versions this builds
-    // against, but that is a property of the dependency rather than of this
-    // code, and the cost of not relying on it is three lines.
+    // THE TEARDOWN RUNS ON THE IO_CONTEXT, NOT HERE.
+    //
+    // An Asio socket is not thread-safe, and this destructor runs on whatever
+    // thread owns the session's lifetime - which is not an io thread. Closing
+    // the socket inline races any io thread currently inside a handler that
+    // touches it: TSan caught exactly that, with this destructor's close()
+    // against an is_open() inside async_accept on the io thread, reached from
+    // an ordinary `service.stop(); io.stop(); thread.join();` shutdown.
+    //
+    // Posting serialises the close behind whatever handler is running. If the
+    // io_context has already stopped the post is simply dropped, and ~Impl
+    // below closes instead - safely, because Impl is destroyed only once every
+    // handler holding it has released, so no io thread can still be inside one.
     try {
-        otgate_error_code ec;
-        impl_->socket.close(ec);
-        impl_->acceptor.close(ec);
-        impl_->handshakeTimer.cancel();
-        impl_->heartbeatTimer.cancel();
-        impl_->reconnectTimer.cancel();
+        otgate_asio::post(impl_->io, [impl = impl_] { impl->teardown(); });
     } catch (const std::exception& error) {
-        // Logged, not swallowed silently: a shutdown that could not close its
-        // own socket is worth knowing about.
-        impl_->log()->warn("session: error while closing down: {}", error.what());
+        // Nothing escapes a destructor: an exception here calls std::terminate,
+        // turning an orderly shutdown into a crash - and on a Connector that
+        // means exiting with the spool unflushed, which costs real samples.
+        impl_->log()->warn("session: could not post teardown: {}", error.what());
     } catch (...) {
-        impl_->log()->warn("session: unknown error while closing down");
+        impl_->log()->warn("session: unknown error posting teardown");
     }
 }
 
@@ -948,9 +982,17 @@ void Session::stop(const Status& reason) {
         }
     }
     impl_->stopping.store(true);
-    impl_->reconnectTimer.cancel();
-    impl_->heartbeatTimer.cancel();
-    impl_->handshakeTimer.cancel();
+
+    // Timer cancellation goes through the io_context for the same reason the
+    // destructor's close does: these are Asio objects being touched from a
+    // thread that is not an io thread, while an io thread may be inside a
+    // handler that owns them.
+    otgate_asio::post(impl_->io, [impl = impl_] {
+        impl->reconnectTimer.cancel();
+        impl->heartbeatTimer.cancel();
+        impl->handshakeTimer.cancel();
+    });
+
     impl_->setState(SessionState::Closing, reason);
 }
 

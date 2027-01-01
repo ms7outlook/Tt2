@@ -1,5 +1,7 @@
 #include "otgate/model/object.hpp"
 
+#include "otgate/model/properties.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -55,14 +57,14 @@ bool equalsIgnoreCase(std::string_view a, std::string_view b) {
 std::vector<std::string_view> requiredProperties(ObjectKind kind) {
     switch (kind) {
         case ObjectKind::Connector:
-        case ObjectKind::Relay: return {"hostname"};
-        case ObjectKind::Datasource: return {"driver"};
-        case ObjectKind::SourceItem: return {"address"};
+        case ObjectKind::Relay: return {prop::kHostname};
+        case ObjectKind::Datasource: return {prop::kDriver};
+        case ObjectKind::SourceItem: return {prop::kAddress};
         case ObjectKind::ActionItem:
-        case ObjectKind::ReportItem: return {"script"};
-        case ObjectKind::RedundantItem: return {"sources"};
-        case ObjectKind::FeedbackItem: return {"target"};
-        case ObjectKind::HistoryTransporter: return {"source"};
+        case ObjectKind::ReportItem: return {prop::kScript};
+        case ObjectKind::RedundantItem: return {prop::kSources};
+        case ObjectKind::FeedbackItem: return {prop::kTarget};
+        case ObjectKind::HistoryTransporter: return {prop::kSource};
         default: return {};
     }
 }

@@ -38,3 +38,23 @@ target_compile_definitions(otgate_integration_connector PRIVATE
 )
 # A dependency the linker cannot infer, because nothing links the module.
 add_dependencies(otgate_integration_connector otgate_driver_mock)
+
+# The real Core against the real Connector. Both halves of the wire protocol are
+# production code here - step 4's suite still had a stub on one side - and the
+# archive is a stallable in-memory store, so a database outage is reproducible
+# without a database.
+otgate_add_test(otgate_integration_core
+    SOURCES
+        test_core_connector.cpp
+    LIBS
+        otgate::otgate_common
+        otgate::otgate_core_model
+        otgate::otgate_core_engine
+        otgate::otgate_connector_lib
+    LABELS
+        integration
+)
+target_compile_definitions(otgate_integration_core PRIVATE
+    OTGATE_DRIVER_MODULE_DIR="${CMAKE_BINARY_DIR}/drivers"
+)
+add_dependencies(otgate_integration_core otgate_driver_mock)

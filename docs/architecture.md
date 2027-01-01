@@ -44,6 +44,16 @@ runs the processing engine (calculations, aggregation, alarms) and the Lua
 scripting host, and writes history. The Core initiates connections *to*
 Connectors, as Inmation's does.
 
+Its logic is `libs/core-engine`, a library rather than a `main()`, so the
+integration suite drives the real service in-process against a real Connector
+over a real socket. `apps/core` is argument parsing and shutdown.
+
+**The Core starts with an empty model, and that is the normal first-run state.**
+There is no settings file and no command that creates objects: the model is
+authored by auto-discovery. A Core with nothing configured is idle, dials
+nobody, archives nothing, and reports healthy — treating "nothing to do" as a
+fault would make every fresh install look broken.
+
 ### Relay — the boundary crossing
 
 Bridges Core↔Connector across network segments. **Active** mode dials out;
@@ -438,3 +448,125 @@ write landed will not be used for anything that matters.
 - Public headers in `<lib>/include/otgate/<lib>/`, implementation in `<lib>/src/`.
 - Generated files are committed and regenerated in CI to detect drift.
 - Every driver passes the shared contract suite before it is considered done.
+
+---
+
+## Ingestion: when a Connector may forget a batch
+
+A Connector holds every sample in its spool until the Core says it is durable.
+Nothing else releases it — not receipt, not a successful decode, not being
+handed to the writer. An acknowledgement is therefore a promise: *this data now
+exists somewhere that survives my death.*
+
+Issue it one moment early and the Connector deletes its only copy of data the
+Core is still holding in RAM. A crash in that window loses values nothing will
+ever replay, and the archive is quietly short — which is worse than visibly
+broken, because nobody audits a trend that looks plausible.
+
+### How durability is observed
+
+`HistoryWriter::enqueue` returns as soon as the samples are queued. It has to:
+blocking the ingestion thread on the database is how a slow MongoDB becomes a
+device buffer overflow. So accepting a batch is not the same as storing it.
+
+The writer exposes `stats().written`, a monotonic count of samples the store has
+confirmed. Because its queue is FIFO, that count is an **in-order watermark**.
+Each batch is assigned the cumulative offset at which it ends, and is durable
+exactly when `written` reaches it. No callback on the writer thread, no
+completion registry, nothing to leak — the writer does not need to know the Core
+exists.
+
+The failure cases fall out of the representation rather than needing their own
+handling:
+
+| Situation | Why it is correct |
+|---|---|
+| The store keeps rejecting a batch | The writer retries forever, so `written` never passes it, so nothing at or after it is acked. The Connector keeps its copy. |
+| The writer's queue is full | `enqueue` refuses all-or-nothing, so no offset is assigned and no ack is owed. The Connector spills to disk. |
+| Samples unwritten at shutdown | They never reached their offset, so they were never acked. They are still in the Connector's spool. |
+| Every sample in a batch was deadbanded | Nothing to store, so its offset is the previous batch's and it retires with its predecessors — but it *is* acked, because the Connector is holding it and nothing else would release it. |
+
+### Acks are issued strictly in order
+
+`Spool::acknowledge` takes a watermark — "everything at or below this sequence
+is durable" — not a set. Acking sequence 7 while 6 is still in flight would
+release 6 as well. So batches retire in sequence order and a batch whose offset
+is already satisfied waits for its predecessors.
+
+With one FIFO writer the offsets are monotonic and the predecessors are
+satisfied first anyway. The ordering is enforced regardless, because relying on
+that coincidence would let a future change — a second writer thread, a
+per-collection queue — silently turn this into data loss.
+
+### Exception reporting is opt-in
+
+The default is to archive every value a driver reports. "Archive all tags in
+real time" is the requirement, and a default that discards data is one an
+operator has to *know* to turn off — by which time the samples are gone. A plant
+that cannot afford every value enables a deadband per tag, deliberately.
+
+Three rules hold whatever the deadband says, each because the obvious
+implementation gets it wrong:
+
+1. **A quality change is always stored.** A tag that goes Bad and recovers must
+   show both transitions, whatever the number did. Suppressing a fault because
+   the value barely moved is how an archive comes to show a healthy signal
+   across an outage.
+2. **A type change is always stored.** Comparing a Double against a String
+   through a numeric deadband is meaningless, and "no significant change" is the
+   wrong answer in a way that hides the event.
+3. **The first sample is always stored.** There is nothing to compare against,
+   and a series beginning at its first *change* has no starting value, so every
+   aggregate over the first window is computed from a leading edge that does not
+   exist.
+
+The comparison is against the last **stored** sample, not the last seen one.
+Comparing consecutive samples lets a slow drift cross any threshold unrecorded:
+each step is under the deadband, so nothing is stored, and the tag walks from 0
+to 100 leaving no trace. Comparing against the last stored value is what makes a
+deadband a bound on archive error.
+
+`archiveMaxIntervalMs` is the heartbeat, and it is what makes a deadbanded series
+answerable at all: a tag flat for a week otherwise has one sample at the start of
+it, and a query for any window inside that week has nothing in range.
+
+## Live values are not the archive
+
+The Core keeps the current VQT of every tag in memory, and that — not MongoDB —
+is what a northbound read answers from. Two reasons, and the second is the one
+that matters:
+
+- **Load.** An OPC UA client with 5,000 monitored items polling every second is
+  5,000 reads a second. The database should never see that.
+- **Correctness.** The archive holds what was *stored*. With a deadband
+  configured, the newest stored sample can be minutes behind the newest observed
+  one. A live read must answer with what the device last said.
+
+So the cache is the authority for *now* and the historian for *then*, with
+deliberately different contents. Both the UA server and the REST API read the
+cache, which is also what stops those two from disagreeing.
+
+When a Connector's link drops, every tag behind it is marked
+`UncertainLastUsableValue` with its value kept. Never left Good: a northbound
+client trusts Good, and reporting a value as live when its source has been
+unreachable for an hour is the most dangerous thing a gateway can do. The value
+is kept rather than nulled because "last known 21.5, uncertain" is more use to a
+control room than "unknown".
+
+## Writes go to the owner, and only to the owner
+
+Every `SourceItem` has exactly one owning Connector, resolved from the model when
+a configuration is applied and held in a hash map. A write goes to that
+Connector or to nobody.
+
+Never broadcast. Sending each write to every datasource and letting the drivers
+decide which address is theirs works until one driver is slightly too permissive
+about an address it does not own — and then a setpoint lands on the wrong device,
+which in a plant is an incident rather than a bug report.
+
+A write reports the device's answer, not the fact that a message was sent. An ERP
+told "written" when the value is sitting in a queue will report a batch as
+started before the line has taken the setpoint. A timeout is reported *as* a
+timeout, never as success and never as a generic failure: the distinction is
+operational, because `BadTimeout` means the device may still apply the value and
+`BadNotConnected` means it certainly did not.

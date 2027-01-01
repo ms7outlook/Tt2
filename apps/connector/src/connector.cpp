@@ -790,6 +790,9 @@ ConnectorService::ConnectorService(wire::IoContext& io, ConnectorConfig config)
 
 ConnectorService::~ConnectorService() {
     stop();
+    // After the owner has joined the io threads: releasing the session now
+    // cannot race a handler. See stop() for why it is not released there.
+    impl_->session.reset();
 }
 
 Status ConnectorService::start() {
@@ -950,10 +953,17 @@ void ConnectorService::stop() {
 
     if (impl_->session) {
         impl_->session->stop(Status{StatusCode::BadShutdown, "connector shutting down"});
-        // Destroyed, not merely stopped: the Session owns the handlers above,
-        // and a stopped-but-alive Session keeps them - and whatever they
-        // captured - until the service itself goes away.
-        impl_->session.reset();
+        // Stopped, NOT destroyed. The Session owns the handlers and whatever
+        // they captured, so it does have to go - but not here: an io thread may
+        // be inside a handler touching its socket right now, and an Asio socket
+        // is not thread-safe. TSan caught that race on exactly this line,
+        // against an is_open() inside async_accept on the io thread.
+        //
+        // So the caller stops the io_context and joins its threads, and the
+        // session is released in ~ConnectorService, by which point nothing can
+        // be inside a handler. wire::Session also posts its own teardown onto
+        // the io_context, so this is safe either way - but ordering it properly
+        // here means that safety net is not what holds shutdown together.
     }
 
     // Everything still in memory goes to disk, so a planned restart resumes

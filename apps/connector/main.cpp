@@ -165,6 +165,11 @@ int main(int argc, char** argv) {
     }
 
     log->info("connector shutting down");
+
+    // This order is load-bearing: stop() says goodbye while the io_context is
+    // still running, then the io thread is stopped and joined, and only then -
+    // when `service` goes out of scope - is the session destroyed. Destroying
+    // it while the io thread runs races its socket.
     service.stop();
     io.stop();
     if (ioThread.joinable()) {
