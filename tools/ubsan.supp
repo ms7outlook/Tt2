@@ -1,0 +1,31 @@
+# UndefinedBehaviorSanitizer suppressions.
+#
+# ONLY for third-party code we compile but do not own. Nothing in otgate's own
+# code belongs here: undefined behaviour we wrote gets fixed, not suppressed.
+#
+# open62541 is built from source by FetchContent, so unlike mongo-c-driver it
+# IS instrumented - which is why its own defects surface in our runs.
+#
+# `ua_services_attribute.c` calls memcpy(dst, NULL, 0) when writing a value
+# whose array has no dimensions: a zero-length copy from a null pointer. Every
+# real implementation does nothing, but the C standard declares memcpy's
+# arguments non-null regardless of the length, so UBSan is technically right
+# and practically reporting nothing.
+#
+# It reaches us only through the TEST SERVER - `UA_Server_writeValue`, which
+# tests/contract/opcua_server.cpp uses to change a value the way a plant process
+# would. The driver under test never calls it. Patching open62541 is not an
+# option here either: its MPL-2.0 file-level copyleft means a vendor patch is a
+# publication obligation, so docs/licensing.md says to depend on it unmodified.
+# NOTHING IS LISTED HERE YET, deliberately.
+#
+# The one third-party finding so far - open62541's zero-length memcpy from a
+# null pointer in ua_services_attribute.c - cannot be suppressed from this file:
+# open62541 is statically archived into our binaries, so at runtime the finding
+# is attributed to the test executable rather than to a module a `src:` entry
+# could name. It is turned off on open62541's own target instead; see
+# cmake/Dependencies.cmake.
+#
+# This file stays because it is wired into every test's UBSAN_OPTIONS alongside
+# halt_on_error=1, which is what makes an unsuppressed finding fail a test
+# rather than print a line nobody reads. A sanitizer that only warns is off.

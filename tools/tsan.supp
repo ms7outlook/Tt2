@@ -1,0 +1,44 @@
+# ThreadSanitizer suppressions.
+#
+# ONLY for libraries we do not build and therefore cannot instrument. Nothing
+# in otgate's own code belongs here: a race we own gets fixed, not suppressed.
+#
+# mongo-c-driver / libbson come from the system (or from a prefix built by
+# tools/install_mongocxx.sh) without -fsanitize=thread. TSan cannot see the
+# happens-before edges inside an uninstrumented shared object, so every exchange
+# between the driver's background topology-monitor threads and the calling
+# thread looks like a race - typically reported as `bson_destroy` on the main
+# thread against a `memcpy` in `mongoc_server_monitor_run_as_rtt`. The reports
+# name our call site only because it is the caller; the two racing accesses are
+# both inside the driver.
+#
+# The unit suite - which is where otgate's own concurrency lives (the history
+# writer's producer threads, the model store's watcher dispatch) - links none of
+# this and runs clean under TSan with no suppressions at all. Check there first
+# if a report looks like ours.
+race:libbson-1.0.so
+race:libmongoc-1.0.so
+called_from_lib:libbson-1.0.so
+called_from_lib:libmongoc-1.0.so
+
+# open62541's own internal lock order, between its server/client lock and its
+# timer lock.
+#
+# `UA_Timer_addRepeatedCallback` takes the timer lock while `lockServer`
+# (ua_server.c) or `lockClient` (ua_client.c) is already held, and elsewhere the
+# timer lock is taken first - so the lock-order graph has a cycle. TSan reports
+# the cycle, not an observed deadlock.
+#
+# BOTH MUTEXES ARE open62541's. otgate appears in these stacks only as the
+# caller that entered the library (`connect`, `service`, the test server's
+# `UA_Server_run_iterate`); we hold no lock of our own anywhere in the cycle, so
+# there is nothing on our side to reorder. Reordering theirs would mean patching
+# open62541, which docs/licensing.md rules out - its MPL-2.0 file-level copyleft
+# makes a vendor patch a publication obligation.
+#
+# Narrow on purpose: this names the one function where the inversion is
+# introduced, so a lock-order problem anywhere else - including one of ours -
+# still fails the gate. It is NOT a blanket open62541 exemption: the data race
+# TSan found in `UA_Log_Stdout_log` was fixed, not suppressed, by routing
+# open62541's logging through spdlog (libs/opcua/logger.hpp).
+deadlock:UA_Timer_addRepeatedCallback

@@ -1,0 +1,19 @@
+# Inherits the root config, then drops checks that fight Catch2.
+#
+# Catch2 decomposes REQUIRE(a == b) into `Decomposer{} <= a == b` so it can
+# report both operands on failure. clang-tidy sees a genuine chained comparison
+# and flags every single assertion - ~50 false positives across two files. The
+# remaining exclusions are likewise artefacts of how tests are written rather
+# than defects: tests deliberately construct out-of-range enum values to prove
+# the code handles them, and a `using` that only one SECTION needs still reads
+# better declared at the top.
+
+InheritParentConfig: true
+
+Checks: >
+  -bugprone-chained-comparison,
+  -bugprone-unchecked-optional-access,
+  -clang-analyzer-optin.core.EnumCastOutOfRange,
+  -misc-const-correctness,
+  -misc-unused-using-decls,
+  -readability-uppercase-literal-suffix

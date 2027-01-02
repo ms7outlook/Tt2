@@ -1,0 +1,46 @@
+# Google style with a 90-column limit and 4-space indents.
+#
+# 90 rather than 80: protocol code carries long qualified names
+# (otgate::driver::ConnectionState, UA_STATUSCODE_BADDEVICEFAILURE) and wrapping
+# those at 80 hurts more than it helps.
+
+Language: Cpp
+BasedOnStyle: Google
+
+ColumnLimit: 90
+IndentWidth: 4
+AccessModifierOffset: -4
+ContinuationIndentWidth: 4
+UseTab: Never
+
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: true
+
+BreakBeforeBraces: Attach
+BreakConstructorInitializers: BeforeColon
+PackConstructorInitializers: NextLine
+
+PointerAlignment: Left
+DerivePointerAlignment: false
+
+# Keep "otgate/..." headers grouped after system and third-party headers so the
+# dependency direction is readable at a glance.
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive
+IncludeCategories:
+  - Regex: '^<[a-z_]+>$'
+    Priority: 1
+  - Regex: '^<.*\.h>$'
+    Priority: 2
+  - Regex: '^<.*>$'
+    Priority: 3
+  - Regex: '^"otgate/.*"$'
+    Priority: 4
+  - Regex: '.*'
+    Priority: 5
+
+SpaceAfterTemplateKeyword: false
+FixNamespaceComments: true
+NamespaceIndentation: None

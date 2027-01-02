@@ -1,0 +1,56 @@
+# Build trees
+/build/
+/build-*/
+/out/
+/install/
+CMakeUserPresets.json
+
+# Dependency caches
+/vcpkg_installed/
+/_deps/
+
+# Compiler and tooling output
+compile_commands.json
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+/coverage/
+
+# Editors
+.vscode/
+.idea/
+.cache/
+*.swp
+*~
+
+# Runtime artefacts - a gateway writes these next to the binary during local
+# runs; none of them belong in version control.
+/logs/
+*.log
+/data/
+/spool/
+# Connector store-and-forward spill files
+*.saf
+
+# Secrets. Device credentials and certificate private keys must never be
+# committed; deploy/compose reads them from a .env that stays local.
+.env
+*.pem
+*.key
+*.p12
+*.pfx
+/pki/
+
+# mongo-cxx-driver's install rules write this next to wherever cmake --install
+# was run from. tools/install_mongocxx.sh now installs from a scratch directory,
+# but an older checkout or a manual build will still drop one here.
+mongocxx_install_manifest.txt
