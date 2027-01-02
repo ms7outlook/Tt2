@@ -13,10 +13,13 @@ otgate_add_test(otgate_unit_tests
         ${OTGATE_TESTS_ROOT}/contract/driver_contract.cpp
         test_wire.cpp
         test_core_engine.cpp
+        test_access.cpp
+        test_guarded_store.cpp
         test_modbus.cpp
         test_opcua_convert.cpp
     LIBS
         otgate::otgate_common
+        otgate::otgate_access
         otgate::otgate_core_model
         otgate::otgate_repository
         otgate::otgate_driver_sdk
