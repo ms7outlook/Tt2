@@ -62,6 +62,9 @@ option(OTGATE_WITH_MONGODB      "Build the MongoDB repository backend" ON)
 # Per-driver switches. Tier 1 defaults on; the rest are enabled as they land.
 # Copyleft stacks (iec61850, iec104, bacnet) are built as out-of-process hosts
 # only - see docs/licensing.md before flipping any of them on.
+# One switch for the whole OPC UA stack: the client driver (step 6) and the
+# northbound server (step 8) share libs/opcua and therefore open62541.
+option(OTGATE_WITH_OPCUA         "Build against open62541 (UA client + server)" ON)
 option(OTGATE_DRIVER_OPCUA_CLIENT "Build the OPC UA client driver" ON)
 option(OTGATE_DRIVER_MODBUS       "Build the Modbus driver"        ON)
 

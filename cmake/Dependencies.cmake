@@ -250,3 +250,93 @@ if(OTGATE_BUILD_TESTS)
         GIT_TAG        v3.7.1
     )
 endif()
+
+# ---------------------------------------------------------------------------
+# open62541 - the OPC UA stack, for BOTH the client driver (step 6) and the
+# northbound server (step 8).
+#
+# One dependency, not two: open62541pp was considered and rejected, because the
+# conversion layer to otgate's own Variant has to be written either way and no
+# wrapper knows our types. See docs/licensing.md - MPL-2.0 is file-level
+# copyleft, so linking it (statically included) is fine; vendor-patching it is
+# not.
+#
+# Not packaged on Ubuntu 24.04, so this is always a source build. Options below
+# are deliberate rather than defaults:
+#
+#   ENCRYPTION=OPENSSL    Basic256Sha256 needs it, and "full security" was the
+#                         explicit choice for step 6. OpenSSL 3.0 is present.
+#   SUBSCRIPTIONS_EVENTS  Alarms & Conditions ride on event monitored items.
+#                         Off by default upstream, and the A&E half of the
+#                         driver cannot be written without it.
+#   HISTORIZING           Cheap to enable now; the client's history read lands
+#                         in step 11 with HistoryTransporter, and the server's
+#                         HA surface needs it in step 8.
+#   METHODCALLS           inmation exposes ExecFunction as a UA method; parity
+#                         needs the server side, and plant servers expose
+#                         methods the client must be able to call.
+#   BUILD_EXAMPLES/TESTS  Off: their warnings are not ours and their tests are
+#                         not ours to run.
+# ---------------------------------------------------------------------------
+if(OTGATE_WITH_OPCUA)
+    otgate_require(open62541
+        PACKAGE open62541
+        TARGETS open62541::open62541
+        GIT_REPOSITORY https://github.com/open62541/open62541.git
+        GIT_TAG        v1.4.23
+        OPTIONS
+            UA_ENABLE_ENCRYPTION=OPENSSL
+            UA_ENABLE_SUBSCRIPTIONS=ON
+            UA_ENABLE_SUBSCRIPTIONS_EVENTS=ON
+            UA_ENABLE_HISTORIZING=ON
+            UA_ENABLE_METHODCALLS=ON
+            UA_ENABLE_NODEMANAGEMENT=ON
+            UA_BUILD_EXAMPLES=OFF
+            UA_BUILD_UNIT_TESTS=OFF
+            UA_BUILD_TOOLS=OFF
+            UA_FORCE_WERROR=OFF
+            BUILD_SHARED_LIBS=OFF
+            # NOT a performance choice - a link-correctness one.
+            #
+            # open62541's CMakeLists turns LTO on by itself, but only
+            # "if(NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)", so defining
+            # it is the supported way to say no. Left on, its archive members
+            # are LLVM bitcode rather than objects, and the clang builds
+            # (asan/tsan/ubsan) fail to link with "plugin needed to handle lto
+            # object" from GNU ld - while the gcc build links, because gcc's
+            # driver wires up its own LTO plugin. That asymmetry cost an hour to
+            # find and would cost it again.
+            #
+            # Nothing is lost: LTO across a third-party C library boundary buys
+            # us nothing, and an LTO'd dependency would make the sanitizer
+            # builds behave differently from the release build for reasons
+            # unrelated to our code.
+            CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
+    )
+endif()
+
+# ---------------------------------------------------------------------------
+# libmodbus - Modbus TCP and RTU.
+#
+# DYNAMIC LINKING ONLY. libmodbus is LGPL-2.1+, and static linking would impose
+# relinking obligations on the whole product (docs/licensing.md). The Ubuntu
+# package is a shared library, which satisfies that; there is deliberately no
+# FetchContent fallback, because a source build here would default to static and
+# quietly create a licensing problem no test would catch.
+# ---------------------------------------------------------------------------
+if(OTGATE_DRIVER_MODBUS)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(MODBUS IMPORTED_TARGET libmodbus)
+    endif()
+    if(TARGET PkgConfig::MODBUS)
+        message(STATUS "otgate dep: libmodbus -> system (shared, ${MODBUS_VERSION})")
+    else()
+        message(WARNING
+            "otgate dep: libmodbus not found; the Modbus driver will not be "
+            "built. Install libmodbus-dev, or pass -DOTGATE_DRIVER_MODBUS=OFF "
+            "to silence this. It is NOT fetched from source: LGPL-2.1 requires "
+            "dynamic linking and a source build would default to static.")
+        set(OTGATE_DRIVER_MODBUS OFF CACHE BOOL "" FORCE)
+    endif()
+endif()
