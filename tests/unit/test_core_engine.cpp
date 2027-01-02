@@ -221,7 +221,8 @@ TEST_CASE("deadband filter", "[core][deadband]") {
 
         int stored = 0;
         for (int step = 1; step <= 20; ++step) {
-            if (filter.shouldArchive(kTag, at(10.0 + (0.5 * step), step * 10))) {
+            if (filter.shouldArchive(kTag,
+                                     at(10.0 + (0.5 * step), std::int64_t{step} * 10))) {
                 ++stored;
             }
         }
@@ -740,6 +741,7 @@ TEST_CASE("write router sends to the owner and nobody else", "[core][write]") {
         dispatch.answer =
             [](const RecordingDispatch::Call& call) -> Result<std::vector<Status>> {
             std::vector<Status> statuses;
+            statuses.reserve(call.targets.size());
             for (const auto& item : call.targets) {
                 // Fail item 3 specifically, so the test can prove it lands in
                 // slot 2 of the answer and not somewhere else.

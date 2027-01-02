@@ -51,8 +51,8 @@ struct OpcUaStats {
     std::uint64_t writes{0};
     std::uint64_t browseCalls{0};
     std::uint64_t nodesBrowsed{0};
-    std::uint64_t notifications{0};   ///< monitored-item data changes delivered
-    std::uint64_t events{0};          ///< A&C events delivered
+    std::uint64_t notifications{0};  ///< monitored-item data changes delivered
+    std::uint64_t events{0};         ///< A&C events delivered
     std::uint64_t reconnects{0};
     std::uint64_t serviceFaults{0};
 };

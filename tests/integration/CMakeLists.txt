@@ -117,3 +117,36 @@ if(OTGATE_DRIVER_OPCUA_CLIENT AND OTGATE_WITH_OPCUA)
     )
     add_dependencies(otgate_contract_opcua otgate_driver_opcua_client)
 endif()
+
+# The whole stack against real protocols: a Modbus register and a UA node
+# reaching MongoDB's in-memory stand-in, and a northbound write reaching the
+# actual device. Needs both Tier-1 drivers built.
+if(OTGATE_DRIVER_MODBUS AND OTGATE_DRIVER_OPCUA_CLIENT AND OTGATE_WITH_OPCUA)
+    otgate_add_test(otgate_integration_tier1
+        SOURCES
+            test_tier1_drivers.cpp
+            ${OTGATE_TESTS_ROOT}/contract/modbus_server.cpp
+            ${OTGATE_TESTS_ROOT}/contract/opcua_server.cpp
+        LIBS
+            otgate::otgate_common
+            otgate::otgate_core_model
+            otgate::otgate_repository
+            otgate::otgate_core_engine
+            otgate::otgate_connector_lib
+            otgate::otgate_wire
+            otgate::otgate_opcua
+        LABELS
+            integration
+    )
+    target_include_directories(otgate_integration_tier1 PRIVATE
+        "${OTGATE_TESTS_ROOT}/contract"
+    )
+    target_link_libraries(otgate_integration_tier1 PRIVATE
+        PkgConfig::MODBUS open62541::open62541)
+    target_compile_definitions(otgate_integration_tier1 PRIVATE
+        OTGATE_DRIVER_MODULE_DIR="${CMAKE_BINARY_DIR}/drivers"
+    )
+    # The Connector dlopens both modules, which the linker cannot infer.
+    add_dependencies(otgate_integration_tier1
+        otgate_driver_modbus otgate_driver_opcua_client)
+endif()

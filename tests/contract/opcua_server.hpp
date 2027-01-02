@@ -36,7 +36,10 @@
 #include <thread>
 #include <vector>
 
+#include "otgate/opcua/logger.hpp"
+
 struct UA_Server;
+#include <open62541/server.h>
 
 namespace otgate::test {
 
@@ -110,7 +113,22 @@ private:
     [[nodiscard]] bool configure(const Security& security);
     void serve();
 
+    /// The config the server is built FROM, not fetched from it.
+    ///
+    /// UA_Server_newWithConfig takes ownership of the contents, so this is
+    /// retained only so `configure` can fill it in before the server exists -
+    /// which is the only point at which the logger can be installed before the
+    /// EventLoop captures it.
+    UA_ServerConfig config_{};
+
     UA_Server* server_{nullptr};
+
+    /// open62541's log output, routed into otgate's logger.
+    ///
+    /// NOT UA_Log_Stdout: it calls localtime(), which is not thread-safe, and
+    /// this server logs from its own serve thread while the test thread writes
+    /// values. TSan reports the race inside tzset. See libs/opcua/logger.hpp.
+    ::otgate::opcua::UaLogger logger_{"opcua.testserver"};
     int port_{0};
     std::vector<unsigned char> certificateDer_;
 

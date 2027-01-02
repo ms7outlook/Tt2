@@ -54,8 +54,7 @@ not merely a configuration choice, and CI must not offer that configuration.
 
 | Library | Protocol | Licence | Hosting | Note |
 |---|---|---|---|---|
-| open62541 | OPC UA client **and** server | MPL-2.0 | in-process | File-level copyleft. Modifications to open62541's own files must be published; our code in separate files is unaffected. Do not vendor-patch it — depend on it. |
-| open62541pp | OPC UA C++ wrapper | MPL-2.0 | in-process | Same terms as above. |
+| open62541 | OPC UA client **and** server | MPL-2.0 | in-process, **statically** | File-level copyleft, so static linking is fine: the obligation attaches to open62541's own files, not to ours. Modifications to those files must be published, so **do not vendor-patch it** — depend on it and carry changes as build options. `libs/opcua` and our conversion layer are separate files and unaffected. |
 | libmodbus | Modbus TCP/RTU | LGPL-2.1+ | in-process | **Dynamic linking only.** Static linking would impose relinking obligations on the whole product. |
 | snap7 | Siemens S7 | LGPL-3.0 | in-process | Dynamic linking only, as above. |
 | libplctag | Allen-Bradley Logix | MPL-2.0 / LGPL-2.1 dual | in-process | Take the MPL-2.0 option. |
@@ -77,6 +76,31 @@ not merely a configuration choice, and CI must not offer that configuration.
 | Honeywell PHD | proprietary SDK | As above. |
 | AspenTech IP.21 (gRPC/SQLplus) | proprietary | As above. |
 | **OPC Classic DA/HDA/A&E** | Windows COM | Needs the OPC Foundation redistributables and Windows. Not a licence problem, a platform one — see below. |
+
+## Verified, step 6
+
+The two Tier-1 stacks are built, linked and checked — not assumed.
+
+| Claim | How it was verified | Result |
+|---|---|---|
+| libmodbus is **dynamically** linked | `ldd build/drivers/libotgate_driver_modbus.so \| grep modbus` | `libmodbus.so.5 => /lib/x86_64-linux-gnu/libmodbus.so.5` — dynamic, LGPL-2.1 satisfied |
+| open62541 is statically linked | `libopen62541.a` built from source by FetchContent and archived into the driver module | static, MPL-2.0 satisfied by file-level copyleft |
+| open62541 is not vendor-patched | No patch step in `cmake/Dependencies.cmake`; everything it needs is a CMake option | unmodified |
+
+**libmodbus deliberately has no `FetchContent` fallback.** A source fallback would quietly static-link it on
+a machine where the system package is absent, which is precisely the configuration the LGPL's relinking
+clause makes expensive. A missing libmodbus is therefore a configure-time error telling the operator to
+install the package, not a silent build that violates a licence.
+
+### open62541's build options, and one that is ours
+
+`cmake/Dependencies.cmake` sets `CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF` for open62541. That is not a
+licence matter but it is a trap worth recording: open62541's own `CMakeLists.txt` turns LTO **on** when
+neither unit tests nor an explicit IPO setting are present, which makes its archive members LLVM bitcode.
+GNU `ld` under clang then fails to link with *"plugin needed to handle lto object"* while gcc's driver
+succeeds, so the build breaks for one compiler only — a day lost to a diagnosis that has nothing to do with
+the code.
+
 
 ## Non-licence constraint worth recording here
 

@@ -30,7 +30,9 @@ namespace {
 
 ModbusTestServer::ModbusTestServer() = default;
 
-ModbusTestServer::~ModbusTestServer() { stop(); }
+ModbusTestServer::~ModbusTestServer() {
+    stop();
+}
 
 bool ModbusTestServer::start() {
     // Port 0 lets the kernel choose, so parallel tests never collide.
@@ -39,8 +41,8 @@ bool ModbusTestServer::start() {
         return false;
     }
 
-    mapping_ = modbus_mapping_new(kCoils, kDiscreteInputs, kHoldingRegisters,
-                                  kInputRegisters);
+    mapping_ =
+        modbus_mapping_new(kCoils, kDiscreteInputs, kHoldingRegisters, kInputRegisters);
     if (mapping_ == nullptr) {
         modbus_free(context_);
         context_ = nullptr;

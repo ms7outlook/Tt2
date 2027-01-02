@@ -1,16 +1,18 @@
 #include "opcua_server.hpp"
 
-#include <open62541/server.h>
+#include <netinet/in.h>
 #include <open62541/plugin/accesscontrol_default.h>
 #include <open62541/plugin/create_certificate.h>
 #include <open62541/plugin/log_stdout.h>
 #include <open62541/plugin/pki_default.h>
+#include <open62541/server.h>
 #include <open62541/server_config_default.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
+#include <cstring>
 #include <string>
 #include <thread>
 
@@ -26,6 +28,7 @@ namespace {
 [[nodiscard]] UA_String literal(const char* text) noexcept {
     UA_String out;
     out.length = std::char_traits<char>::length(text);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     out.data = reinterpret_cast<UA_Byte*>(const_cast<char*>(text));
     return out;
 }
@@ -82,8 +85,7 @@ void clearEndpointTokenPolicies(UA_ServerConfig* config) {
 
 /// Add one scalar variable under @p parent.
 [[nodiscard]] UA_StatusCode addVariable(UA_Server* server, const char* identifier,
-                                        const char* browseName,
-                                        const UA_NodeId& parent,
+                                        const char* browseName, const UA_NodeId& parent,
                                         const UA_DataType* type, const void* initial,
                                         bool writable) {
     UA_VariableAttributes attributes = UA_VariableAttributes_default;
@@ -95,9 +97,9 @@ void clearEndpointTokenPolicies(UA_ServerConfig* config) {
         attributes.accessLevel |= UA_ACCESSLEVELMASK_WRITE;
     }
 
-    const UA_NodeId nodeId =
+    UA_NodeId nodeId =
         UA_NODEID_STRING_ALLOC(OpcUaTestServer::kNamespaceIndex, identifier);
-    const UA_QualifiedName name =
+    UA_QualifiedName name =
         UA_QUALIFIEDNAME_ALLOC(OpcUaTestServer::kNamespaceIndex, browseName);
 
     const UA_StatusCode status = UA_Server_addVariableNode(
@@ -105,30 +107,29 @@ void clearEndpointTokenPolicies(UA_ServerConfig* config) {
         UA_NODEID_NUMERIC(0, UA_NS0ID_BASEDATAVARIABLETYPE), attributes, nullptr,
         nullptr);
 
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&nodeId));
-    UA_QualifiedName_clear(const_cast<UA_QualifiedName*>(&name));
+    UA_NodeId_clear(&nodeId);
+    UA_QualifiedName_clear(&name);
     UA_VariableAttributes_clear(&attributes);
     return status;
 }
 
 /// Add one folder under @p parent.
 [[nodiscard]] UA_StatusCode addFolder(UA_Server* server, const char* identifier,
-                                      const char* browseName,
-                                      const UA_NodeId& parent) {
+                                      const char* browseName, const UA_NodeId& parent) {
     UA_ObjectAttributes attributes = UA_ObjectAttributes_default;
     attributes.displayName = UA_LOCALIZEDTEXT_ALLOC("en-US", browseName);
 
-    const UA_NodeId nodeId =
+    UA_NodeId nodeId =
         UA_NODEID_STRING_ALLOC(OpcUaTestServer::kNamespaceIndex, identifier);
-    const UA_QualifiedName name =
+    UA_QualifiedName name =
         UA_QUALIFIEDNAME_ALLOC(OpcUaTestServer::kNamespaceIndex, browseName);
 
     const UA_StatusCode status = UA_Server_addObjectNode(
         server, nodeId, parent, UA_NODEID_NUMERIC(0, UA_NS0ID_ORGANIZES), name,
         UA_NODEID_NUMERIC(0, UA_NS0ID_FOLDERTYPE), attributes, nullptr, nullptr);
 
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&nodeId));
-    UA_QualifiedName_clear(const_cast<UA_QualifiedName*>(&name));
+    UA_NodeId_clear(&nodeId);
+    UA_QualifiedName_clear(&name);
     UA_ObjectAttributes_clear(&attributes);
     return status;
 }
@@ -137,14 +138,27 @@ void clearEndpointTokenPolicies(UA_ServerConfig* config) {
 
 OpcUaTestServer::OpcUaTestServer() = default;
 
-OpcUaTestServer::~OpcUaTestServer() { stop(); }
+OpcUaTestServer::~OpcUaTestServer() {
+    stop();
+}
 
 bool OpcUaTestServer::configure(const Security& security) {
-    UA_ServerConfig* const config = UA_Server_getConfig(server_);
+    UA_ServerConfig* const config = &config_;
+
+    // The logger is set on a ZEROED config, BEFORE any
+    // UA_ServerConfig_setDefault*, and the server is then created from that
+    // config with UA_Server_newWithConfig.
+    //
+    // UA_Server_new() does not allow this: it calls setDefault on its own
+    // zeroed config, which allocates the stdout logger AND builds an EventLoop
+    // holding a pointer to it. Replacing config->logging afterwards changes
+    // nothing for the EventLoop, which is where most of the logging comes from -
+    // so the unsafe localtime() path stays live and TSan keeps reporting it.
+    config->logging = logger_.get();
 
     if (!security.encryption) {
-        if (UA_ServerConfig_setMinimal(config, static_cast<UA_UInt16>(port_),
-                                       nullptr) != UA_STATUSCODE_GOOD) {
+        if (UA_ServerConfig_setMinimal(config, static_cast<UA_UInt16>(port_), nullptr) !=
+            UA_STATUSCODE_GOOD) {
             return false;
         }
     } else {
@@ -155,10 +169,10 @@ bool OpcUaTestServer::configure(const Security& security) {
         UA_ByteString certificate = UA_BYTESTRING_NULL;
         UA_ByteString privateKey = UA_BYTESTRING_NULL;
 
-        UA_String subject[3] = {literal("C=DE"), literal("O=otgate-test"),
-                                literal("CN=otgate-test-server@localhost")};
-        UA_String subjectAltName[2] = {literal("DNS:localhost"),
-                                       literal("URI:urn:otgate:test:server")};
+        std::array<UA_String, 3> subject{literal("C=DE"), literal("O=otgate-test"),
+                                         literal("CN=otgate-test-server@localhost")};
+        std::array<UA_String, 2> subjectAltName{literal("DNS:localhost"),
+                                                literal("URI:urn:otgate:test:server")};
 
         UA_KeyValueMap* const params = UA_KeyValueMap_new();
         // 2048 rather than the 4096 default: Basic256Sha256 permits it and a
@@ -169,13 +183,16 @@ bool OpcUaTestServer::configure(const Security& security) {
         keySizeKey.name = literal("key-size-bits");
         UA_Variant keySizeValue;
         UA_Variant_init(&keySizeValue);
+        // UA_Variant_setScalar takes void*; it does not write through it.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
         UA_Variant_setScalar(&keySizeValue, const_cast<UA_UInt16*>(&keySize),
                              &UA_TYPES[UA_TYPES_UINT16]);
         static_cast<void>(UA_KeyValueMap_set(params, keySizeKey, &keySizeValue));
 
         const UA_StatusCode created = UA_CreateCertificate(
-            UA_Log_Stdout, subject, 3, subjectAltName, 2, UA_CERTIFICATEFORMAT_DER,
-            params, &privateKey, &certificate);
+            logger_.get(), subject.data(), subject.size(), subjectAltName.data(),
+            subjectAltName.size(), UA_CERTIFICATEFORMAT_DER, params, &privateKey,
+            &certificate);
         UA_KeyValueMap_delete(params);
 
         if (created != UA_STATUSCODE_GOOD) {
@@ -189,8 +206,8 @@ bool OpcUaTestServer::configure(const Security& security) {
         certificateDer_.assign(certificate.data, certificate.data + certificate.length);
 
         const UA_StatusCode status = UA_ServerConfig_setDefaultWithSecurityPolicies(
-            config, static_cast<UA_UInt16>(port_), &certificate, &privateKey, nullptr,
-            0, nullptr, 0, nullptr, 0);
+            config, static_cast<UA_UInt16>(port_), &certificate, &privateKey, nullptr, 0,
+            nullptr, 0, nullptr, 0);
         UA_ByteString_clear(&certificate);
         UA_ByteString_clear(&privateKey);
         if (status != UA_STATUSCODE_GOOD) {
@@ -208,6 +225,9 @@ bool OpcUaTestServer::configure(const Security& security) {
         // One login, enforced by the server's own access control - so a wrong
         // password is refused where a real server refuses it, and the driver is
         // asserted to report what came back rather than to guess.
+        // open62541 takes ownership of this and frees it with UA_free in its own
+        // access-control cleanup, so it cannot be a unique_ptr or a vector.
+        // NOLINTNEXTLINE(cppcoreguidelines-owning-memory)
         auto* const logins = static_cast<UA_UsernamePasswordLogin*>(
             UA_malloc(sizeof(UA_UsernamePasswordLogin)));
         if (logins == nullptr) {
@@ -219,8 +239,8 @@ bool OpcUaTestServer::configure(const Security& security) {
         if (config->accessControl.clear != nullptr) {
             config->accessControl.clear(&config->accessControl);
         }
-        const UA_StatusCode status = UA_AccessControl_default(
-            config, security.anonymous, nullptr, 1, logins);
+        const UA_StatusCode status =
+            UA_AccessControl_default(config, security.anonymous, nullptr, 1, logins);
         UA_String_clear(&logins->username);
         UA_String_clear(&logins->password);
         UA_free(logins);
@@ -238,8 +258,8 @@ bool OpcUaTestServer::configure(const Security& security) {
         if (config->accessControl.clear != nullptr) {
             config->accessControl.clear(&config->accessControl);
         }
-        if (UA_AccessControl_default(config, security.anonymous, nullptr, 0,
-                                     nullptr) != UA_STATUSCODE_GOOD) {
+        if (UA_AccessControl_default(config, security.anonymous, nullptr, 0, nullptr) !=
+            UA_STATUSCODE_GOOD) {
             return false;
         }
         clearEndpointTokenPolicies(config);
@@ -254,14 +274,15 @@ bool OpcUaTestServer::start(const Security& security) {
         return false;
     }
 
-    server_ = UA_Server_new();
-    if (server_ == nullptr) {
+    std::memset(&config_, 0, sizeof(config_));
+    if (!configure(security)) {
+        UA_ServerConfig_clean(&config_);
         return false;
     }
 
-    if (!configure(security)) {
-        UA_Server_delete(server_);
-        server_ = nullptr;
+    server_ = UA_Server_newWithConfig(&config_);
+    if (server_ == nullptr) {
+        UA_ServerConfig_clean(&config_);
         return false;
     }
 
@@ -328,17 +349,17 @@ bool OpcUaTestServer::buildAddressSpace() {
     if (addFolder(server_, "Plant", "Plant", objectsFolder) != UA_STATUSCODE_GOOD) {
         return false;
     }
-    const UA_NodeId plant = UA_NODEID_STRING_ALLOC(kNamespaceIndex, "Plant");
+    UA_NodeId plant = UA_NODEID_STRING_ALLOC(kNamespaceIndex, "Plant");
 
     bool ok = addFolder(server_, "Plant.Line1", "Line1", plant) == UA_STATUSCODE_GOOD &&
               addFolder(server_, "Plant.Line2", "Line2", plant) == UA_STATUSCODE_GOOD;
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&plant));
+    UA_NodeId_clear(&plant);
     if (!ok) {
         return false;
     }
 
-    const UA_NodeId line1 = UA_NODEID_STRING_ALLOC(kNamespaceIndex, "Plant.Line1");
-    const UA_NodeId line2 = UA_NODEID_STRING_ALLOC(kNamespaceIndex, "Plant.Line2");
+    UA_NodeId line1 = UA_NODEID_STRING_ALLOC(kNamespaceIndex, "Plant.Line1");
+    UA_NodeId line2 = UA_NODEID_STRING_ALLOC(kNamespaceIndex, "Plant.Line2");
 
     const UA_Double temperature = 20.5;
     const UA_Float pressure = 1.013F;
@@ -346,31 +367,27 @@ bool OpcUaTestServer::buildAddressSpace() {
     const UA_Int32 counter = 0;
     UA_String batchId = UA_STRING_ALLOC("BATCH-0001");
 
-    ok = addVariable(server_, "Plant.Line1.Temperature", "Temperature", line1,
-                     &UA_TYPES[UA_TYPES_DOUBLE], &temperature, true) ==
-             UA_STATUSCODE_GOOD &&
-         addVariable(server_, "Plant.Line1.Pressure", "Pressure", line1,
-                     &UA_TYPES[UA_TYPES_FLOAT], &pressure, true) ==
-             UA_STATUSCODE_GOOD &&
-         addVariable(server_, "Plant.Line1.Running", "Running", line1,
-                     &UA_TYPES[UA_TYPES_BOOLEAN], &running, true) ==
-             UA_STATUSCODE_GOOD &&
-         // READ-ONLY on purpose: the contract needs a node that exists and
-         // refuses a write, and a UA server enforcing its own AccessLevel is a
-         // real refusal rather than one the test fabricates.
-         addVariable(server_, "Plant.Line1.Counter", "Counter", line1,
-                     &UA_TYPES[UA_TYPES_INT32], &counter, false) ==
-             UA_STATUSCODE_GOOD &&
-         addVariable(server_, "Plant.Line1.BatchId", "BatchId", line1,
-                     &UA_TYPES[UA_TYPES_STRING], &batchId, true) ==
-             UA_STATUSCODE_GOOD &&
-         addVariable(server_, "Plant.Line2.Temperature", "Temperature", line2,
-                     &UA_TYPES[UA_TYPES_DOUBLE], &temperature, true) ==
-             UA_STATUSCODE_GOOD;
+    ok =
+        addVariable(server_, "Plant.Line1.Temperature", "Temperature", line1,
+                    &UA_TYPES[UA_TYPES_DOUBLE], &temperature,
+                    true) == UA_STATUSCODE_GOOD &&
+        addVariable(server_, "Plant.Line1.Pressure", "Pressure", line1,
+                    &UA_TYPES[UA_TYPES_FLOAT], &pressure, true) == UA_STATUSCODE_GOOD &&
+        addVariable(server_, "Plant.Line1.Running", "Running", line1,
+                    &UA_TYPES[UA_TYPES_BOOLEAN], &running, true) == UA_STATUSCODE_GOOD &&
+        // READ-ONLY on purpose: the contract needs a node that exists and
+        // refuses a write, and a UA server enforcing its own AccessLevel is a
+        // real refusal rather than one the test fabricates.
+        addVariable(server_, "Plant.Line1.Counter", "Counter", line1,
+                    &UA_TYPES[UA_TYPES_INT32], &counter, false) == UA_STATUSCODE_GOOD &&
+        addVariable(server_, "Plant.Line1.BatchId", "BatchId", line1,
+                    &UA_TYPES[UA_TYPES_STRING], &batchId, true) == UA_STATUSCODE_GOOD &&
+        addVariable(server_, "Plant.Line2.Temperature", "Temperature", line2,
+                    &UA_TYPES[UA_TYPES_DOUBLE], &temperature, true) == UA_STATUSCODE_GOOD;
 
     UA_String_clear(&batchId);
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&line1));
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&line2));
+    UA_NodeId_clear(&line1);
+    UA_NodeId_clear(&line2);
     return ok;
 }
 
@@ -378,7 +395,7 @@ bool OpcUaTestServer::buildAddressSpace() {
 
 namespace {
 
-template <typename T>
+template<typename T>
 void writeScalar(UA_Server* server, std::mutex& mutex, const char* identifier,
                  const UA_DataType* type, const T& value) {
     if (server == nullptr) {
@@ -387,31 +404,31 @@ void writeScalar(UA_Server* server, std::mutex& mutex, const char* identifier,
     UA_Variant variant;
     UA_Variant_init(&variant);
     UA_Variant_setScalarCopy(&variant, &value, type);
-    const UA_NodeId nodeId =
+    UA_NodeId nodeId =
         UA_NODEID_STRING_ALLOC(OpcUaTestServer::kNamespaceIndex, identifier);
     {
         const std::lock_guard lock{mutex};
         static_cast<void>(UA_Server_writeValue(server, nodeId, variant));
     }
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&nodeId));
+    UA_NodeId_clear(&nodeId);
     UA_Variant_clear(&variant);
 }
 
 }  // namespace
 
 void OpcUaTestServer::setDouble(const char* identifier, double value) {
-    writeScalar<UA_Double>(server_, serverMutex_, identifier,
-                           &UA_TYPES[UA_TYPES_DOUBLE], value);
+    writeScalar<UA_Double>(server_, serverMutex_, identifier, &UA_TYPES[UA_TYPES_DOUBLE],
+                           value);
 }
 
 void OpcUaTestServer::setFloat(const char* identifier, float value) {
-    writeScalar<UA_Float>(server_, serverMutex_, identifier,
-                          &UA_TYPES[UA_TYPES_FLOAT], value);
+    writeScalar<UA_Float>(server_, serverMutex_, identifier, &UA_TYPES[UA_TYPES_FLOAT],
+                          value);
 }
 
 void OpcUaTestServer::setInt32(const char* identifier, std::int32_t value) {
-    writeScalar<UA_Int32>(server_, serverMutex_, identifier,
-                          &UA_TYPES[UA_TYPES_INT32], value);
+    writeScalar<UA_Int32>(server_, serverMutex_, identifier, &UA_TYPES[UA_TYPES_INT32],
+                          value);
 }
 
 void OpcUaTestServer::setBool(const char* identifier, bool value) {
@@ -421,8 +438,8 @@ void OpcUaTestServer::setBool(const char* identifier, bool value) {
 
 void OpcUaTestServer::setString(const char* identifier, const char* value) {
     UA_String text = UA_STRING_ALLOC(value);
-    writeScalar<UA_String>(server_, serverMutex_, identifier,
-                           &UA_TYPES[UA_TYPES_STRING], text);
+    writeScalar<UA_String>(server_, serverMutex_, identifier, &UA_TYPES[UA_TYPES_STRING],
+                           text);
     UA_String_clear(&text);
 }
 
@@ -436,14 +453,14 @@ namespace {
     if (server == nullptr) {
         return false;
     }
-    const UA_NodeId nodeId =
+    UA_NodeId nodeId =
         UA_NODEID_STRING_ALLOC(OpcUaTestServer::kNamespaceIndex, identifier);
     UA_StatusCode status = UA_STATUSCODE_BADINTERNALERROR;
     {
         const std::lock_guard lock{mutex};
         status = UA_Server_readValue(server, nodeId, &out);
     }
-    UA_NodeId_clear(const_cast<UA_NodeId*>(&nodeId));
+    UA_NodeId_clear(&nodeId);
     return status == UA_STATUSCODE_GOOD;
 }
 

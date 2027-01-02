@@ -175,7 +175,8 @@ Status ConnectorLink::Impl::ingest(const wire::ValueBatchMessage& batch) {
         return Status::ok();
     }
 
-    const auto accepted = context.writer->enqueue(keep);
+    // Not const: this is returned below, and const would force a copy.
+    auto accepted = context.writer->enqueue(keep);
     if (!accepted) {
         // The queue is full, all-or-nothing. NOT acking is the whole mechanism:
         // it leaves the batch in the Connector's crash-safe spool, which spills
@@ -581,6 +582,11 @@ Result<std::vector<Status>> ConnectorLink::write(std::span<const WriteTarget> it
                         request.requestId, effectiveTimeout.count())};
     }
 
+    // `answered` is wait_for's return over the predicate
+    // `writeResponse.has_value()`, and !answered returned above, so the optional
+    // is engaged here. clang-tidy cannot see through a condition_variable
+    // predicate, which is why the suppression is needed rather than a check.
+    // NOLINTNEXTLINE(bugprone-unchecked-optional-access)
     auto response = *impl_->writeResponse;
     impl_->awaitingRequestId = 0;
     impl_->writeResponse.reset();

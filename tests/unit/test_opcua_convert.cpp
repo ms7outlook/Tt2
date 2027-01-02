@@ -19,6 +19,7 @@
 #include <open62541/types_generated.h>
 
 #include <cstdint>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -182,7 +183,7 @@ TEST_CASE("every scalar type round-trips and keeps its declared type",
     }
 
     SECTION("double") {
-        const auto out = throughUa(Variant::fromDouble(2.718281828459045));
+        const auto out = throughUa(Variant::fromDouble(std::numbers::e));
         REQUIRE(out);
         CHECK(out->type() == DataType::Double);
         CHECK(*out->asDouble() == Catch::Approx(2.718281828459045));
@@ -191,18 +192,18 @@ TEST_CASE("every scalar type round-trips and keeps its declared type",
     SECTION("string, including non-ASCII bytes") {
         // Written as a literal rather than hex escapes: "\xc2\xb0C" makes the
         // compiler read "\xb0C" as one escape and reject it.
-        const std::string u8_degreeC = "Reactor 3 / Temp °C";
-        const auto out = throughUa(Variant::fromString(u8_degreeC));
+        const std::string degreeCelsius = "Reactor 3 / Temp °C";
+        const auto out = throughUa(Variant::fromString(degreeCelsius));
         REQUIRE(out);
         CHECK(out->type() == DataType::String);
-        CHECK(*out->asString() == u8_degreeC);
+        CHECK(*out->asString() == degreeCelsius);
     }
 
     SECTION("an empty string is not a null") {
         const auto out = throughUa(Variant::fromString(""));
         REQUIRE(out);
         CHECK(out->type() == DataType::String);
-        CHECK(*out->asString() == "");
+        CHECK(out->asString()->empty());
     }
 
     SECTION("datetime keeps 100ns resolution") {
@@ -316,14 +317,10 @@ TEST_CASE("status codes map both ways", "[opcua][status]") {
         // libs/common's StatusCode holds the real UA numeric values, so this is
         // identity rather than a lookup table that could drift.
         const std::vector<StatusCode> codes{
-            StatusCode::Good,
-            StatusCode::Uncertain,
-            StatusCode::Bad,
-            StatusCode::BadNodeIdUnknown,
-            StatusCode::BadTimeout,
-            StatusCode::BadUserAccessDenied,
-            StatusCode::BadOutOfRange,
-            StatusCode::UncertainLastUsableValue,
+            StatusCode::Good,          StatusCode::Uncertain,
+            StatusCode::Bad,           StatusCode::BadNodeIdUnknown,
+            StatusCode::BadTimeout,    StatusCode::BadUserAccessDenied,
+            StatusCode::BadOutOfRange, StatusCode::UncertainLastUsableValue,
         };
         for (const StatusCode code : codes) {
             INFO("code: " << statusName(code));
@@ -444,7 +441,12 @@ TEST_CASE("the RAII holders clean up on every path", "[opcua][raii]") {
         CHECK_FALSE(UA_Variant_isEmpty(second.get()));
         // The moved-from holder must be empty rather than a second owner of the
         // same allocation, or both destructors free it.
-        CHECK(UA_Variant_isEmpty(first.get()));  // NOLINT(bugprone-use-after-move)
+        // Reading the moved-from object IS the assertion, so both move checks
+        // are suppressed. A region rather than NOLINTNEXTLINE because
+        // clang-format wraps this call and the diagnostic lands mid-statement.
+        // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+        CHECK(UA_Variant_isEmpty(first.get()));
+        // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
     }
 
     SECTION("move assignment clears what it replaces") {

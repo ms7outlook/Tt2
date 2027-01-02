@@ -21,10 +21,10 @@
 #include <thread>
 #include <vector>
 
-#include "driver_contract.hpp"
-#include "modbus_server.hpp"
 #include "otgate/driver/registry.hpp"
 #include "otgate/drivers/modbus_driver.hpp"
+#include "driver_contract.hpp"
+#include "modbus_server.hpp"
 
 using namespace otgate;
 using namespace otgate::driver;
@@ -45,7 +45,7 @@ struct ModbusFixture {
 
     [[nodiscard]] bool start() { return server.start(); }
 
-    [[nodiscard]] ConnectionConfig config() {
+    [[nodiscard]] ConnectionConfig config() const {
         ConnectionConfig config;
         config.endpoint = server.endpoint();
         config.timeout = std::chrono::seconds{2};
@@ -111,8 +111,7 @@ struct ModbusFixture {
 }
 
 [[nodiscard]] std::filesystem::path modbusModulePath() {
-    return std::filesystem::path{OTGATE_DRIVER_MODULE_DIR} /
-           "libotgate_driver_modbus.so";
+    return std::filesystem::path{OTGATE_DRIVER_MODULE_DIR} / "libotgate_driver_modbus.so";
 }
 
 }  // namespace
@@ -316,14 +315,11 @@ TEST_CASE("a subscription delivers values from the real slave",
     SubscribeOptions options;
     options.publishingInterval = std::chrono::milliseconds{10};
 
-    REQUIRE(driver.subscribe(nodes, options,
-                             [&](std::span<const NodeRef> refs,
-                                 std::span<const VQT> samples) {
-                                 received.insert(received.end(), refs.begin(),
-                                                 refs.end());
-                                 values.insert(values.end(), samples.begin(),
-                                               samples.end());
-                             }));
+    REQUIRE(driver.subscribe(
+        nodes, options, [&](std::span<const NodeRef> refs, std::span<const VQT> samples) {
+            received.insert(received.end(), refs.begin(), refs.end());
+            values.insert(values.end(), samples.begin(), samples.end());
+        }));
 
     fixture.server.setHolding(0, 555);
     fixture.server.setCoil(0, true);
@@ -360,8 +356,7 @@ TEST_CASE("a subscription delivers values from the real slave",
     CHECK(driver.disconnect());
 }
 
-TEST_CASE("a device exception is reported as what it is",
-          "[modbus][contract][errors]") {
+TEST_CASE("a device exception is reported as what it is", "[modbus][contract][errors]") {
     // The slave serves 512 holding registers, so reading past that gets a real
     // ILLEGAL DATA ADDRESS exception from libmodbus's own server. That must
     // arrive as BadNodeIdUnknown - a configuration error, permanent, worth

@@ -67,10 +67,10 @@ constexpr std::array<BlockName, 8> kBlockNames{{
     {"discrete", Block::Discrete},
     {"holding", Block::Holding},
     {"input", Block::Input},
-    {"do", Block::Coil},       ///< discrete output
-    {"di", Block::Discrete},   ///< discrete input
-    {"hr", Block::Holding},    ///< holding register
-    {"ir", Block::Input},      ///< input register
+    {"do", Block::Coil},      ///< discrete output
+    {"di", Block::Discrete},  ///< discrete input
+    {"hr", Block::Holding},   ///< holding register
+    {"ir", Block::Input},     ///< input register
 }};
 
 struct TypeName {
@@ -194,7 +194,12 @@ DataType dataTypeOf(ValueType type) noexcept {
 }
 
 std::uint16_t registerCountOf(ValueType type, std::uint16_t stringLength) noexcept {
+    // Bit and Int16 both occupy one
+    // addressable unit, but for unrelated reasons: a bit IS the unit, a 16-bit
+    // value FILLS one register. Merging the branches would lose that, and the
+    // next type added under the wrong one would be a silent off-by-one.
     switch (type) {
+        // NOLINTNEXTLINE(bugprone-branch-clone)
         case ValueType::Bit: return 1;  // one bit, but one addressable unit
         case ValueType::Int16:
         case ValueType::UInt16: return 1;
@@ -267,14 +272,14 @@ Result<Address> parseClassicAddress(std::string_view text, std::uint8_t unit) {
         Block block;
     };
     constexpr std::array<Range, 8> kRanges{{
-        {1, 9'999, Block::Coil},             // 0xxxx (leading zero elided)
-        {10'001, 19'999, Block::Discrete},   // 1xxxx
-        {30'001, 39'999, Block::Input},      // 3xxxx
-        {40'001, 49'999, Block::Holding},    // 4xxxx
-        {100'001, 165'536, Block::Discrete}, // 1xxxxx
-        {300'001, 365'536, Block::Input},    // 3xxxxx
-        {400'001, 465'536, Block::Holding},  // 4xxxxx
-        {0, 0, Block::Coil},                 // sentinel: handled below
+        {1, 9'999, Block::Coil},              // 0xxxx (leading zero elided)
+        {10'001, 19'999, Block::Discrete},    // 1xxxx
+        {30'001, 39'999, Block::Input},       // 3xxxx
+        {40'001, 49'999, Block::Holding},     // 4xxxx
+        {100'001, 165'536, Block::Discrete},  // 1xxxxx
+        {300'001, 365'536, Block::Input},     // 3xxxxx
+        {400'001, 465'536, Block::Holding},   // 4xxxxx
+        {0, 0, Block::Coil},                  // sentinel: handled below
     }};
 
     for (const auto& range : kRanges) {
@@ -298,12 +303,11 @@ Result<Address> parseClassicAddress(std::string_view text, std::uint8_t unit) {
         return address;
     }
 
-    return Status{
-        StatusCode::BadConfigurationError,
-        "modbus: '" + std::string{text} +
-            "' is not a classic address. Expected 1-9999 (coil), 10001-19999 "
-            "(discrete), 30001-39999 (input register) or 40001-49999 (holding "
-            "register), or their 6-digit forms"};
+    return Status{StatusCode::BadConfigurationError,
+                  "modbus: '" + std::string{text} +
+                      "' is not a classic address. Expected 1-9999 (coil), 10001-19999 "
+                      "(discrete), 30001-39999 (input register) or 40001-49999 (holding "
+                      "register), or their 6-digit forms"};
 }
 
 // ---------------------------------------------------------------------------
@@ -334,9 +338,9 @@ Result<Address> parseAddress(std::string_view text) {
 
     const auto unitFields = split(unitPart, ':');
     if (unitFields.size() != 2 || lowered(unitFields[0]) != "unit") {
-        return Status{StatusCode::BadConfigurationError,
-                      "modbus: address '" + std::string{text} +
-                          "' must start with 'unit:<id>/'"};
+        return Status{
+            StatusCode::BadConfigurationError,
+            "modbus: address '" + std::string{text} + "' must start with 'unit:<id>/'"};
     }
     const auto unitValue = parseUnsigned(unitFields[1], "unit id");
     if (!unitValue) {
@@ -426,8 +430,7 @@ Result<Address> parseAddress(std::string_view text) {
             }
             if (*lengthValue == 0 || *lengthValue > 250) {
                 return Status{StatusCode::BadConfigurationError,
-                              "modbus: string length " +
-                                  std::to_string(*lengthValue) +
+                              "modbus: string length " + std::to_string(*lengthValue) +
                                   " is out of range 1-250 (one response holds at "
                                   "most 125 registers)"};
             }
@@ -450,16 +453,15 @@ Result<Address> parseAddress(std::string_view text) {
         if (!orderFound) {
             return Status{StatusCode::BadConfigurationError,
                           "modbus: unknown word order '" + orderText + "' in '" +
-                              std::string{text} +
-                              "'. Expected abcd|badc|cdab|dcba"};
+                              std::string{text} + "'. Expected abcd|badc|cdab|dcba"};
         }
         ++next;
     }
 
     if (fields.size() > next) {
         return Status{StatusCode::BadConfigurationError,
-                      "modbus: trailing field '" + std::string{fields[next]} +
-                          "' in '" + std::string{text} + "'"};
+                      "modbus: trailing field '" + std::string{fields[next]} + "' in '" +
+                          std::string{text} + "'"};
     }
 
     // Cross-checks that catch a contradiction the grammar alone allows.

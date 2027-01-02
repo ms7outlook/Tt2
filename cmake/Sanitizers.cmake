@@ -28,6 +28,14 @@ if(OTGATE_ENABLE_TSAN)
         CACHE FILEPATH "TSan suppression file")
 endif()
 
+if(OTGATE_ENABLE_UBSAN)
+    # Suppressions for third-party code we compile but do not own; see the file.
+    # open62541 is built from source and therefore instrumented, so unlike the
+    # system mongo-c-driver its own defects surface in our runs.
+    set(OTGATE_UBSAN_SUPPRESSIONS "${CMAKE_SOURCE_DIR}/tools/ubsan.supp"
+        CACHE FILEPATH "UBSan suppression file")
+endif()
+
 if(_otgate_san_flags)
     if(MSVC)
         message(WARNING "otgate: sanitizer flags are gcc/clang only; ignoring")

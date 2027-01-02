@@ -39,19 +39,15 @@ constexpr std::string_view kDriverId = "modbus";
         case EMBXILVAL:  // illegal data value
             return StatusCode::BadOutOfRange;
         case EMBXSFAIL:  // slave device failure
-        case EMBXSBUSY:
-            return StatusCode::BadDeviceFailure;
+        case EMBXSBUSY: return StatusCode::BadDeviceFailure;
         case EMBXGPATH:  // gateway path unavailable
         case EMBXGTAR:   // gateway target device failed to respond
             return StatusCode::BadNoCommunication;
-        case ETIMEDOUT:
-            return StatusCode::BadTimeout;
+        case ETIMEDOUT: return StatusCode::BadTimeout;
         case ECONNRESET:
         case EPIPE:
-        case ENOTCONN:
-            return StatusCode::BadConnectionClosed;
-        default:
-            return StatusCode::BadCommunicationError;
+        case ENOTCONN: return StatusCode::BadConnectionClosed;
+        default: return StatusCode::BadCommunicationError;
     }
 }
 
@@ -167,10 +163,10 @@ struct ModbusDriver::Impl {
         int read = -1;
         if (blockIsBits(block.block)) {
             bits.assign(block.count, 0);
-            read = block.block == Block::Coil
-                       ? modbus_read_bits(ctx, block.start, block.count, bits.data())
-                       : modbus_read_input_bits(ctx, block.start, block.count,
-                                                bits.data());
+            read =
+                block.block == Block::Coil
+                    ? modbus_read_bits(ctx, block.start, block.count, bits.data())
+                    : modbus_read_input_bits(ctx, block.start, block.count, bits.data());
         } else {
             registers.assign(block.count, 0);
             read = block.block == Block::Holding
@@ -254,9 +250,12 @@ struct ModbusDriver::Impl {
             // for the same reason step 5's archive deadband does: comparing
             // consecutive reads lets a slow drift cross any threshold
             // unreported, one sub-threshold step at a time.
-            if (options.deadbandAbsolute > 0.0 && lastValue[index].has_value()) {
-                if (!decoded->exceedsDeadband(*lastValue[index],
-                                              Variant::DeadbandMode::Absolute,
+            // Bound once rather than indexed twice: two `operator[]` calls are
+            // not provably the same object to a reader or to a static analyzer,
+            // and this one is guarded by a has_value() on the other call.
+            const std::optional<Variant>& previous = lastValue[index];
+            if (options.deadbandAbsolute > 0.0 && previous.has_value()) {
+                if (!decoded->exceedsDeadband(*previous, Variant::DeadbandMode::Absolute,
                                               options.deadbandAbsolute)) {
                     continue;
                 }
@@ -322,14 +321,14 @@ Status ModbusDriver::connect(const driver::ConnectionConfig& config) {
         setState(ConnectionState::Faulted, gap.status());
         return gap.status();
     }
-    const auto maxRegisters = config.intSetting("maxBlockRegisters",
-                                                kMaxRegistersPerRead);
+    const auto maxRegisters =
+        config.intSetting("maxBlockRegisters", kMaxRegistersPerRead);
     if (!maxRegisters) {
         setState(ConnectionState::Faulted, maxRegisters.status());
         return maxRegisters.status();
     }
-    impl_->planOptions.maxGap = static_cast<std::uint16_t>(
-        std::clamp<std::int64_t>(*gap, 0, 2000));
+    impl_->planOptions.maxGap =
+        static_cast<std::uint16_t>(std::clamp<std::int64_t>(*gap, 0, 2000));
     impl_->planOptions.maxBlockRegisters = static_cast<std::uint16_t>(
         std::clamp<std::int64_t>(*maxRegisters, 1, kMaxRegistersPerRead));
 
@@ -368,9 +367,9 @@ Status ModbusDriver::connect(const driver::ConnectionConfig& config) {
             setState(ConnectionState::Faulted, bad);
             return bad;
         }
-        impl_->ctx = modbus_new_rtu(device.c_str(), static_cast<int>(*baud), parity[0],
-                                    static_cast<int>(*dataBits),
-                                    static_cast<int>(*stopBits));
+        impl_->ctx =
+            modbus_new_rtu(device.c_str(), static_cast<int>(*baud), parity[0],
+                           static_cast<int>(*dataBits), static_cast<int>(*stopBits));
     } else {
         // TCP. The scheme is optional so that a bare "host:port" works, which
         // is what an operator types.
@@ -404,14 +403,14 @@ Status ModbusDriver::connect(const driver::ConnectionConfig& config) {
     }
 
     if (impl_->ctx == nullptr) {
-        const auto bad = statusFromErrno(errno, "creating the context for '" +
-                                                    endpoint + "'");
+        const auto bad =
+            statusFromErrno(errno, "creating the context for '" + endpoint + "'");
         setState(ConnectionState::Faulted, bad);
         return bad;
     }
 
-    const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(
-        impl_->timeout);
+    const auto micros =
+        std::chrono::duration_cast<std::chrono::microseconds>(impl_->timeout);
     modbus_set_response_timeout(impl_->ctx,
                                 static_cast<std::uint32_t>(micros.count() / 1'000'000),
                                 static_cast<std::uint32_t>(micros.count() % 1'000'000));
@@ -456,17 +455,16 @@ Result<std::vector<VQT>> ModbusDriver::read(std::span<const driver::NodeRef> nod
     for (const auto& node : nodes) {
         auto address = parseAddress(node.address);
         if (address) {
-            validIndex.push_back(parsed.size());
+            validIndex.emplace_back(parsed.size());
             valid.push_back(*address);
-            parsed.push_back(*address);
+            parsed.emplace_back(*address);
         } else {
             parsed.emplace_back(std::nullopt);
         }
     }
 
     const Timestamp at = nowTimestamp();
-    std::vector<VQT> out(nodes.size(),
-                         badValue(StatusCode::BadNodeIdUnknown, at));
+    std::vector<VQT> out(nodes.size(), badValue(StatusCode::BadNodeIdUnknown, at));
 
     const auto blocks = planScan(valid, impl_->planOptions);
     std::vector<std::uint16_t> registers;
@@ -491,9 +489,9 @@ Result<std::vector<VQT>> ModbusDriver::read(std::span<const driver::NodeRef> nod
             auto decoded =
                 blockIsBits(address.block)
                     ? decodeBit(address, bits[within] != 0)
-                    : decodeRegisters(address, std::span<const std::uint16_t>{registers}
-                                                   .subspan(within,
-                                                            address.registerCount()));
+                    : decodeRegisters(address,
+                                      std::span<const std::uint16_t>{registers}.subspan(
+                                          within, address.registerCount()));
             if (!decoded) {
                 out[slot] = badValue(decoded.code(), at);
                 continue;
@@ -524,9 +522,8 @@ Result<std::vector<Status>> ModbusDriver::write(
     // One status per request, in order. A batch of four setpoints where one
     // register is read-only must say WHICH one, so a partial failure is
     // preserved rather than collapsed.
-    std::vector<Status> out(requests.size(),
-                            Status{StatusCode::BadInternalError,
-                                   "modbus: write not attempted"});
+    std::vector<Status> out(requests.size(), Status{StatusCode::BadInternalError,
+                                                    "modbus: write not attempted"});
 
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto& request = requests[i];
@@ -539,11 +536,10 @@ Result<std::vector<Status>> ModbusDriver::write(
             // There is no function code that writes a discrete input or an
             // input register. Sending one anyway would be ignored or faulted by
             // the device; refusing here names the real reason.
-            out[i] = Status{StatusCode::BadNotWritable,
-                            std::string{kDriverId} + ": " +
-                                std::string{blockName(address->block)} +
-                                " is read-only in the protocol (" +
-                                address->toString() + ")"};
+            out[i] = Status{
+                StatusCode::BadNotWritable,
+                std::string{kDriverId} + ": " + std::string{blockName(address->block)} +
+                    " is read-only in the protocol (" + address->toString() + ")"};
             continue;
         }
         if (const auto selected = impl_->useUnit(address->unit); !selected) {
@@ -557,8 +553,8 @@ Result<std::vector<Status>> ModbusDriver::write(
                 out[i] = bit.status();
                 continue;
             }
-            if (modbus_write_bit(impl_->ctx, address->offset,
-                                 *bit ? TRUE : FALSE) == -1) {
+            if (modbus_write_bit(impl_->ctx, address->offset, *bit ? TRUE : FALSE) ==
+                -1) {
                 out[i] = statusFromErrno(errno, "writing " + address->toString());
                 continue;
             }
@@ -710,7 +706,8 @@ Status ModbusDriver::service(std::chrono::milliseconds budget) {
         }
 
         impl_->publishBlock(block, registers, bits, readStatus);
-        impl_->dueAt[i] = std::chrono::steady_clock::now() + impl_->options.publishingInterval;
+        impl_->dueAt[i] =
+            std::chrono::steady_clock::now() + impl_->options.publishingInterval;
     }
 
     impl_->reportedInitial = true;
@@ -729,6 +726,8 @@ ModbusStats ModbusDriver::stats() const {
     return impl_->stats;
 }
 
-std::vector<ScanBlock> ModbusDriver::currentPlan() const { return impl_->plan; }
+std::vector<ScanBlock> ModbusDriver::currentPlan() const {
+    return impl_->plan;
+}
 
 }  // namespace otgate::drivers::modbus

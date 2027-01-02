@@ -75,7 +75,8 @@ struct OrderTransform {
     std::vector<std::uint16_t> words;
     words.reserve(bytes.size() / 2);
     for (std::size_t i = 0; i + 1 < bytes.size(); i += 2) {
-        const std::uint8_t first = transform.swapBytesInRegister ? bytes[i + 1] : bytes[i];
+        const std::uint8_t first =
+            transform.swapBytesInRegister ? bytes[i + 1] : bytes[i];
         const std::uint8_t second =
             transform.swapBytesInRegister ? bytes[i] : bytes[i + 1];
         words.push_back(static_cast<std::uint16_t>(
@@ -132,9 +133,9 @@ struct OrderTransform {
 
 Result<Variant> decodeBit(const Address& address, bool value) {
     if (address.type != ValueType::Bit) {
-        return Status{StatusCode::BadInternalError,
-                      "modbus: decodeBit called for a register type at " +
-                          address.toString()};
+        return Status{
+            StatusCode::BadInternalError,
+            "modbus: decodeBit called for a register type at " + address.toString()};
     }
     return Variant::fromBool(value);
 }
@@ -142,9 +143,9 @@ Result<Variant> decodeBit(const Address& address, bool value) {
 Result<Variant> decodeRegisters(const Address& address,
                                 std::span<const std::uint16_t> registers) {
     if (address.type == ValueType::Bit) {
-        return Status{StatusCode::BadInternalError,
-                      "modbus: decodeRegisters called for a bit at " +
-                          address.toString()};
+        return Status{
+            StatusCode::BadInternalError,
+            "modbus: decodeRegisters called for a bit at " + address.toString()};
     }
     if (registers.size() != address.registerCount()) {
         return wrongCount(address, registers.size());
@@ -177,19 +178,17 @@ Result<Variant> decodeRegisters(const Address& address,
 
     switch (address.type) {
         case ValueType::Int16:
-            return Variant::fromInt16(static_cast<std::int16_t>(
-                static_cast<std::uint16_t>(raw)));
+            return Variant::fromInt16(
+                static_cast<std::int16_t>(static_cast<std::uint16_t>(raw)));
         case ValueType::UInt16:
             return Variant::fromUInt16(static_cast<std::uint16_t>(raw));
         case ValueType::Int32:
-            return Variant::fromInt32(static_cast<std::int32_t>(
-                static_cast<std::uint32_t>(raw)));
+            return Variant::fromInt32(
+                static_cast<std::int32_t>(static_cast<std::uint32_t>(raw)));
         case ValueType::UInt32:
             return Variant::fromUInt32(static_cast<std::uint32_t>(raw));
-        case ValueType::Int64:
-            return Variant::fromInt64(static_cast<std::int64_t>(raw));
-        case ValueType::UInt64:
-            return Variant::fromUInt64(raw);
+        case ValueType::Int64: return Variant::fromInt64(static_cast<std::int64_t>(raw));
+        case ValueType::UInt64: return Variant::fromUInt64(raw);
         case ValueType::Float32: {
             // memcpy, not a reinterpret_cast: type-punning through a pointer is
             // undefined behaviour and UBSan is part of this project's gate.
@@ -204,8 +203,7 @@ Result<Variant> decodeRegisters(const Address& address,
             return Variant::fromDouble(value);
         }
         case ValueType::Bit:
-        case ValueType::String:
-            break;
+        case ValueType::String: break;
     }
     return Status{StatusCode::BadInternalError,
                   "modbus: unhandled type decoding " + address.toString()};
@@ -215,9 +213,9 @@ Result<Variant> decodeRegisters(const Address& address,
 
 Result<bool> encodeBit(const Address& address, const Variant& value) {
     if (address.type != ValueType::Bit) {
-        return Status{StatusCode::BadInternalError,
-                      "modbus: encodeBit called for a register type at " +
-                          address.toString()};
+        return Status{
+            StatusCode::BadInternalError,
+            "modbus: encodeBit called for a register type at " + address.toString()};
     }
     // The DECLARED type is checked first, deliberately. Variant::asBool()
     // coerces any non-zero number to true - reasonable for reading a register
@@ -236,9 +234,9 @@ Result<bool> encodeBit(const Address& address, const Variant& value) {
         if (*number == 0 || *number == 1) {
             return *number == 1;
         }
-        return Status{StatusCode::BadOutOfRange,
-                      "modbus: a coil takes 0 or 1, got " + std::to_string(*number) +
-                          " at " + address.toString()};
+        return Status{StatusCode::BadOutOfRange, "modbus: a coil takes 0 or 1, got " +
+                                                     std::to_string(*number) + " at " +
+                                                     address.toString()};
     }
     return Status{StatusCode::BadTypeMismatch,
                   "modbus: cannot write a " + std::string{dataTypeName(value.type())} +
@@ -248,9 +246,9 @@ Result<bool> encodeBit(const Address& address, const Variant& value) {
 Result<std::vector<std::uint16_t>> encodeRegisters(const Address& address,
                                                    const Variant& value) {
     if (address.type == ValueType::Bit) {
-        return Status{StatusCode::BadInternalError,
-                      "modbus: encodeRegisters called for a bit at " +
-                          address.toString()};
+        return Status{
+            StatusCode::BadInternalError,
+            "modbus: encodeRegisters called for a bit at " + address.toString()};
     }
 
     if (address.type == ValueType::String) {
@@ -263,10 +261,9 @@ Result<std::vector<std::uint16_t>> encodeRegisters(const Address& address,
         }
         if (text->size() > address.length) {
             return Status{StatusCode::BadOutOfRange,
-                          "modbus: '" + *text + "' is " +
-                              std::to_string(text->size()) + " bytes and the field at " +
-                              address.toString() + " holds " +
-                              std::to_string(address.length)};
+                          "modbus: '" + *text + "' is " + std::to_string(text->size()) +
+                              " bytes and the field at " + address.toString() +
+                              " holds " + std::to_string(address.length)};
         }
         // NUL-padded to the full field width. Writing only the characters
         // supplied would leave the tail of a previous, longer value in place -
@@ -279,8 +276,7 @@ Result<std::vector<std::uint16_t>> encodeRegisters(const Address& address,
                 // int before the shift, and the signed-to-unsigned conversion
                 // in the following | is a -Wsign-conversion error under clang.
                 registers[i / 2] = static_cast<std::uint16_t>(
-                    (registers[i / 2] & 0x00FFU) |
-                    (static_cast<unsigned>(byte) << 8U));
+                    (registers[i / 2] & 0x00FFU) | (static_cast<unsigned>(byte) << 8U));
             } else {
                 registers[i / 2] =
                     static_cast<std::uint16_t>((registers[i / 2] & 0xFF00U) | byte);
@@ -304,7 +300,8 @@ Result<std::vector<std::uint16_t>> encodeRegisters(const Address& address,
             // A double outside float range becomes inf when narrowed, which
             // would reach the device as a valid-looking IEEE infinity.
             if (std::isfinite(*number) &&
-                std::abs(*number) > static_cast<double>(std::numeric_limits<float>::max())) {
+                std::abs(*number) >
+                    static_cast<double>(std::numeric_limits<float>::max())) {
                 return outOfRange(address, std::to_string(*number));
             }
             const auto narrowed = static_cast<float>(*number);
@@ -334,9 +331,10 @@ Result<std::vector<std::uint16_t>> encodeRegisters(const Address& address,
             case ValueType::Int32: return {-2147483648LL, 2147483647ULL, true, 4};
             case ValueType::UInt32: return {0, 4294967295ULL, false, 4};
             case ValueType::Int64:
-                return {std::numeric_limits<std::int64_t>::min(),
-                        static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
-                        true, 8};
+                return {
+                    std::numeric_limits<std::int64_t>::min(),
+                    static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()),
+                    true, 8};
             case ValueType::UInt64:
                 return {0, std::numeric_limits<std::uint64_t>::max(), false, 8};
             default: return {0, 0, false, 2};

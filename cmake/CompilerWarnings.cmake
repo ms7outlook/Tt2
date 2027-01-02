@@ -45,6 +45,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
         list(APPEND _otgate_gcc_clang_warnings
             "$<$<NOT:$<CONFIG:Debug>>:-Wno-array-bounds>"
             "$<$<NOT:$<CONFIG:Debug>>:-Wno-stringop-overflow>"
+            # Same shape, different header: GCC 13 reports
+            # -Wnull-dereference inside Boost.Asio's
+            # io_context::basic_executor_type::operator==, on a line that
+            # compares two pointers and dereferences nothing
+            # (io_context.hpp:994, `a.target_ == b.target_`). Like the fmt case
+            # it is attributed to the inlining site, so -isystem on the Boost
+            # include path does not silence it, and it fires in every optimised
+            # TU that touches an io_context - libs/wire and anything hosting a
+            # Connector.
+            "$<$<NOT:$<CONFIG:Debug>>:-Wno-null-dereference>"
         )
     endif()
 endif()

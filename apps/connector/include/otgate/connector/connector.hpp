@@ -58,6 +58,23 @@ struct ConnectorConfig {
     /// Driver modules are loaded from here at startup.
     std::filesystem::path driverDirectory;
 
+    /// Where drivers resolve `driver.credentialRef` from. Set once here, on the
+    /// CONNECTOR, rather than per datasource in the model.
+    ///
+    /// This is the whole point of the indirection: a plant password must never
+    /// be written to MongoDB or sent over the Core<->Connector link, which is
+    /// plaintext until step 18. The model carries only a name; the secret lives
+    /// in a 0600 file on the Connector's own filesystem, next to the equipment
+    /// it belongs to.
+    ///
+    /// A datasource may still override it with `driver.credentialsFile` - an
+    /// engineer with two plants on one Connector needs that - but the default
+    /// means the common case needs no per-datasource property at all.
+    ///
+    /// Empty leaves drivers to their own fallback, which is the
+    /// `OTGATE_CREDENTIAL_<ref>` environment variable.
+    std::filesystem::path credentialsFile;
+
     wire::SpoolConfig spool;
 
     /// Batching. Bounded by BOTH size and time: size alone starves a slow

@@ -35,8 +35,15 @@ function(otgate_add_test name)
     # than set on an already-existing test.
     set(_otgate_test_env "")
     if(OTGATE_TSAN_SUPPRESSIONS)
-        set(_otgate_test_env
+        list(APPEND _otgate_test_env
             "TSAN_OPTIONS=suppressions=${OTGATE_TSAN_SUPPRESSIONS}:second_deadlock_stack=1")
+    endif()
+    if(OTGATE_UBSAN_SUPPRESSIONS)
+        # halt_on_error so an unsuppressed finding FAILS the test rather than
+        # printing a line nobody reads. A sanitizer that only warns is a
+        # sanitizer that is off.
+        list(APPEND _otgate_test_env
+            "UBSAN_OPTIONS=suppressions=${OTGATE_UBSAN_SUPPRESSIONS}:print_stacktrace=1:halt_on_error=1")
     endif()
 
     catch_discover_tests(${name}

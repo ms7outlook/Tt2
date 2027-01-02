@@ -38,6 +38,16 @@ namespace otgate {
 
 using ByteString = std::vector<std::byte>;
 
+// Same false positive, and the same reason, as the NOLINT on `class Status` in
+// libs/common/status.hpp: clang's static analyzer does not model std::variant
+// alternatives, so moving a Variant out of a checked `Result<Variant>` looks to
+// it like copying an uninitialized object. It attributes the report to this
+// class rather than to the read, which is why the suppression has to be here
+// rather than at the call site.
+//
+// Nothing real is hidden: every constructor below sets `storage_`, and the
+// default one selects std::monostate.
+// NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
 class Variant {
 public:
     using Storage = std::variant<std::monostate,     // Null

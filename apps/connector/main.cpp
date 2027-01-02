@@ -20,7 +20,9 @@ constexpr std::string_view kExtraUsage =
     "  --name <name>           display name\n"
     "  --listen <host:port>    where the core dials in (default 0.0.0.0:6510)\n"
     "  --drivers <dir>         directory of driver modules\n"
-    "  --spool <dir>           store-and-forward directory\n";
+    "  --spool <dir>           store-and-forward directory\n"
+    "  --credentials <file>    0600 file of name=secret lines that\n"
+    "                          driver.credentialRef resolves against\n";
 
 /// Fill a config from the flags main() was left after the common ones.
 [[nodiscard]] otgate::Status parseConnectorFlags(
@@ -52,6 +54,12 @@ constexpr std::string_view kExtraUsage =
                 return status;
             }
             config.driverDirectory = value;
+        } else if (flag == "--credentials") {
+            std::string value;
+            if (const auto status = take(value); !status) {
+                return status;
+            }
+            config.credentialsFile = value;
         } else if (flag == "--spool") {
             std::string value;
             if (const auto status = take(value); !status) {

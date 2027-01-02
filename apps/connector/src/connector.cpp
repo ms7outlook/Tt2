@@ -1,5 +1,7 @@
 #include "otgate/connector/connector.hpp"
 
+#include <filesystem>
+
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -64,11 +66,13 @@ public:
     using Sink = std::function<void(std::span<const Produced>)>;
 
     DatasourceWorker(Object object, std::unique_ptr<IDriver> instance, Sink sink,
-                     std::chrono::milliseconds defaultPoll)
+                     std::chrono::milliseconds defaultPoll,
+                     std::filesystem::path credentialsFile)
         : object_(std::move(object)),
           driver_(std::move(instance)),
           sink_(std::move(sink)),
-          defaultPoll_(defaultPoll) {}
+          defaultPoll_(defaultPoll),
+          credentialsFile_(std::move(credentialsFile)) {}
 
     ~DatasourceWorker() { stop(); }
 
@@ -166,6 +170,7 @@ private:
     std::unique_ptr<IDriver> driver_;
     Sink sink_;
     std::chrono::milliseconds defaultPoll_;
+    std::filesystem::path credentialsFile_;
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
@@ -189,6 +194,18 @@ private:
 ConnectionConfig DatasourceWorker::connectionConfig() const {
     ConnectionConfig config;
     config.endpoint = object_.stringProperty(std::string{kPropEndpoint}).value_or("");
+
+    // The Connector's credentials file, if one was configured. Added FIRST so
+    // a `driver.credentialsFile` property on the datasource overrides it - an
+    // engineer with two plants on one Connector needs that, and a driver reads
+    // the last value for a key.
+    //
+    // This is what keeps secrets out of the model: the datasource carries only
+    // `driver.credentialRef`, a name, and the file it names lives on this
+    // machine. Nothing here reads the file; the driver does, locally.
+    if (!credentialsFile_.empty()) {
+        config.settings.emplace_back("credentialsFile", credentialsFile_.string());
+    }
 
     // Every driver.* property is handed through with the prefix stripped. The
     // Connector deliberately does not interpret them: a driver gaining a
@@ -594,7 +611,7 @@ wire::ConfigAck ConnectorService::Impl::applyConfig(const wire::ApplyConfig& inc
         auto worker = std::make_unique<DatasourceWorker>(
             object, std::move(*instance),
             [this](std::span<const Produced> produced) { receive(produced); },
-            config.defaultPollInterval);
+            config.defaultPollInterval, config.credentialsFile);
         worker->setItems(itemsByParent[id]);
         worker->start();
         workers.emplace(id, std::move(worker));

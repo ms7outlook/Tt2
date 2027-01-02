@@ -209,8 +209,7 @@ TEST_CASE("the classic 4xxxxx form translates with the off-by-one correct",
 
 // ---------------------------------------------------------------------------
 
-TEST_CASE("word order produces exactly the documented byte layout",
-          "[modbus][codec]") {
+TEST_CASE("word order produces exactly the documented byte layout", "[modbus][codec]") {
     // 0x01020304 is chosen so every byte is distinct: a swap that moves the
     // wrong byte cannot coincidentally produce the right answer.
     //
@@ -343,8 +342,7 @@ TEST_CASE("integers keep their declared width and sign", "[modbus][codec]") {
     }
 }
 
-TEST_CASE("a value that does not fit is refused, never truncated",
-          "[modbus][codec]") {
+TEST_CASE("a value that does not fit is refused, never truncated", "[modbus][codec]") {
     // Truncation is never right for a setpoint. 70000 written to a uint16 as
     // 4464 is a silent error with physical consequences.
     SECTION("too large for the declared width") {
@@ -370,8 +368,7 @@ TEST_CASE("a value that does not fit is refused, never truncated",
         Address address;
         address.block = Block::Holding;
         address.type = ValueType::Int16;
-        const auto result =
-            encodeRegisters(address, Variant::fromString("not a number"));
+        const auto result = encodeRegisters(address, Variant::fromString("not a number"));
         REQUIRE_FALSE(result);
         CHECK(result.code() == StatusCode::BadTypeMismatch);
     }
@@ -591,8 +588,10 @@ TEST_CASE("the scan planner coalesces adjacent registers", "[modbus][scan]") {
 
     SECTION("unsorted input plans the same as sorted") {
         const std::vector<Address> shuffled{
-            parsed("unit:1/holding:5"), parsed("unit:1/holding:1"),
-            parsed("unit:1/holding:3"), parsed("unit:1/holding:0"),
+            parsed("unit:1/holding:5"),
+            parsed("unit:1/holding:1"),
+            parsed("unit:1/holding:3"),
+            parsed("unit:1/holding:0"),
         };
         const auto plan = planScan(shuffled);
         REQUIRE(plan.size() == 1);
@@ -601,7 +600,9 @@ TEST_CASE("the scan planner coalesces adjacent registers", "[modbus][scan]") {
         CHECK(plan[0].members.size() == 4);
     }
 
-    SECTION("an empty set plans nothing") { CHECK(planScan({}).empty()); }
+    SECTION("an empty set plans nothing") {
+        CHECK(planScan({}).empty());
+    }
 
     SECTION("offsetWithin locates a tag inside its block's reply") {
         const std::vector<Address> addresses{parsed("unit:1/holding:10"),

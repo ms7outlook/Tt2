@@ -35,13 +35,10 @@ StatusCode fromUaStatus(UA_StatusCode status) noexcept {
     // read as Good, and the severity bits are specified, so this is a fact
     // about the code rather than a guess about the server.
     switch (status & kSeverityMask) {
-        case kSeverityGood:
-            return StatusCode::Good;
-        case kSeverityUncertain:
-            return StatusCode::Uncertain;
+        case kSeverityGood: return StatusCode::Good;
+        case kSeverityUncertain: return StatusCode::Uncertain;
         case kSeverityBad:
-        default:
-            return StatusCode::Bad;
+        default: return StatusCode::Bad;
     }
 }
 
@@ -84,6 +81,11 @@ UA_String borrowUaString(std::string_view text) noexcept {
     // const_cast because UA_String has no const variant; nothing in open62541
     // writes through a string it was handed to read, and the alternative is a
     // copy on every call.
+    // UA_String has no
+    // const variant and open62541 predates const-correctness here. The comment
+    // above records that nothing writes through this pointer; the alternative
+    // is a copy of every string on every call.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     out.data = reinterpret_cast<UA_Byte*>(const_cast<char*>(text.data()));
     return out;
 }
@@ -103,9 +105,9 @@ Result<UaNodeId> parseNodeId(std::string_view text) {
     if (rest.starts_with("ns=")) {
         const auto semicolon = rest.find(';');
         if (semicolon == std::string_view::npos) {
-            return Status{StatusCode::BadNodeIdInvalid,
-                          "opcua: node id '" + std::string{text} +
-                              "' has ns= but no ';'"};
+            return Status{
+                StatusCode::BadNodeIdInvalid,
+                "opcua: node id '" + std::string{text} + "' has ns= but no ';'"};
         }
         const std::string_view digits = rest.substr(3, semicolon - 3);
         std::uint32_t parsedNamespace = 0;
@@ -119,8 +121,7 @@ Result<UaNodeId> parseNodeId(std::string_view text) {
         }
         if (parsedNamespace > 0xFFFFU) {
             return Status{StatusCode::BadNodeIdInvalid,
-                          "opcua: namespace index " +
-                              std::to_string(parsedNamespace) +
+                          "opcua: namespace index " + std::to_string(parsedNamespace) +
                               " is out of range 0-65535"};
         }
         namespaceIndex = static_cast<std::uint16_t>(parsedNamespace);
@@ -153,9 +154,9 @@ Result<UaNodeId> parseNodeId(std::string_view text) {
         }
         case 's': {
             if (identifier.empty()) {
-                return Status{StatusCode::BadNodeIdInvalid,
-                              "opcua: empty string identifier in '" +
-                                  std::string{text} + "'"};
+                return Status{
+                    StatusCode::BadNodeIdInvalid,
+                    "opcua: empty string identifier in '" + std::string{text} + "'"};
             }
             // UA_NODEID_STRING_ALLOC copies, which is required: the holder
             // outlives `text`.
@@ -237,9 +238,7 @@ std::string formatNodeId(const UA_NodeId& id) {
             UA_String_clear(&encoded);
             break;
         }
-        default:
-            out += "i=0";
-            break;
+        default: out += "i=0"; break;
     }
     return out;
 }
@@ -268,8 +267,7 @@ const UA_DataType* uaTypeFor(DataType type) noexcept {
             // generic UA client unable to read it - which defeats the point of
             // being the one northbound endpoint.
             return &UA_TYPES[UA_TYPES_STRING];
-        case DataType::Null:
-            return nullptr;
+        case DataType::Null: return nullptr;
     }
     return nullptr;
 }
@@ -300,8 +298,12 @@ DataType dataTypeForUa(const UA_DataType* type) noexcept {
         // them to their text loses the locale, which is the right trade: a
         // trend of a device's status string is useful and a trend of a struct
         // is not.
+        // NOLINTNEXTLINE(bugprone-branch-clone)
         case UA_DATATYPEKIND_LOCALIZEDTEXT:
         case UA_DATATYPEKIND_QUALIFIEDNAME: return DataType::String;
+        // The same result for a different reason, kept as its own group because
+        // the comments are why each mapping is defensible. Merged into one
+        // branch it would read as an accident.
         case UA_DATATYPEKIND_GUID:
         case UA_DATATYPEKIND_NODEID:
         case UA_DATATYPEKIND_EXPANDEDNODEID: return DataType::String;
@@ -325,11 +327,9 @@ DataType dataTypeForUa(const UA_DataType* type) noexcept {
         case UA_DATATYPEKIND_UNION:
         case UA_DATATYPEKIND_EXTENSIONOBJECT:
         case UA_DATATYPEKIND_DATAVALUE:
-        case UA_DATATYPEKIND_DIAGNOSTICINFO:
-            return DataType::ByteString;
+        case UA_DATATYPEKIND_DIAGNOSTICINFO: return DataType::ByteString;
 
-        default:
-            return DataType::Null;
+        default: return DataType::Null;
     }
 }
 
@@ -365,8 +365,8 @@ namespace {
             return Variant::Storage{
                 static_cast<std::uint64_t>(*static_cast<const UA_UInt32*>(element))};
         case UA_DATATYPEKIND_STATUSCODE:
-            return Variant::Storage{static_cast<std::uint64_t>(
-                *static_cast<const UA_StatusCode*>(element))};
+            return Variant::Storage{
+                static_cast<std::uint64_t>(*static_cast<const UA_StatusCode*>(element))};
         case UA_DATATYPEKIND_INT64:
             return Variant::Storage{
                 static_cast<std::int64_t>(*static_cast<const UA_Int64*>(element))};
@@ -379,7 +379,8 @@ namespace {
         case UA_DATATYPEKIND_DOUBLE:
             return Variant::Storage{*static_cast<const UA_Double*>(element)};
         case UA_DATATYPEKIND_STRING:
-            return Variant::Storage{fromUaString(*static_cast<const UA_String*>(element))};
+            return Variant::Storage{
+                fromUaString(*static_cast<const UA_String*>(element))};
         case UA_DATATYPEKIND_DATETIME:
             return Variant::Storage{
                 fromUaDateTime(*static_cast<const UA_DateTime*>(element))};
@@ -411,16 +412,16 @@ namespace {
             return Variant::Storage{std::move(text)};
         }
         case UA_DATATYPEKIND_NODEID:
-            return Variant::Storage{formatNodeId(*static_cast<const UA_NodeId*>(element))};
+            return Variant::Storage{
+                formatNodeId(*static_cast<const UA_NodeId*>(element))};
         case UA_DATATYPEKIND_EXPANDEDNODEID:
-            return Variant::Storage{formatNodeId(
-                static_cast<const UA_ExpandedNodeId*>(element)->nodeId)};
+            return Variant::Storage{
+                formatNodeId(static_cast<const UA_ExpandedNodeId*>(element)->nodeId)};
         default:
-            return Status{StatusCode::BadDataTypeIdUnknown,
-                          std::string{"opcua: no mapping for UA type '"} +
-                              (value.type->typeName != nullptr ? value.type->typeName
-                                                               : "?") +
-                              "'"};
+            return Status{
+                StatusCode::BadDataTypeIdUnknown,
+                std::string{"opcua: no mapping for UA type '"} +
+                    (value.type->typeName != nullptr ? value.type->typeName : "?") + "'"};
     }
 }
 
@@ -444,10 +445,8 @@ namespace {
         case UA_DATATYPEKIND_UNION:
         case UA_DATATYPEKIND_EXTENSIONOBJECT:
         case UA_DATATYPEKIND_DATAVALUE:
-        case UA_DATATYPEKIND_DIAGNOSTICINFO:
-            return true;
-        default:
-            return false;
+        case UA_DATATYPEKIND_DIAGNOSTICINFO: return true;
+        default: return false;
     }
 }
 
@@ -479,11 +478,11 @@ Result<Variant> fromUaVariant(const UA_Variant& value) {
     // string would have made impossible.
     if (isStructuredType(value.type)) {
         if (!UA_Variant_isScalar(&value)) {
-            return Status{StatusCode::BadDataTypeIdUnknown,
-                          std::string{"opcua: arrays of '"} +
-                              (value.type->typeName != nullptr ? value.type->typeName
-                                                               : "?") +
-                              "' are not representable"};
+            return Status{
+                StatusCode::BadDataTypeIdUnknown,
+                std::string{"opcua: arrays of '"} +
+                    (value.type->typeName != nullptr ? value.type->typeName : "?") +
+                    "' are not representable"};
         }
         UA_ByteString encoded;
         UA_ByteString_init(&encoded);
@@ -600,8 +599,7 @@ Result<Variant> fromUaVariant(const UA_Variant& value) {
             // than silently delivering only its first element.
             return Status{StatusCode::BadDataTypeIdUnknown,
                           "opcua: ByteString arrays are not representable"};
-        case DataType::Null:
-            break;
+        case DataType::Null: break;
     }
     return Status{StatusCode::BadDataTypeIdUnknown,
                   "opcua: no array mapping for " + std::string{dataTypeName(declared)}};
@@ -641,6 +639,9 @@ Result<UaVariant> toUaVariant(const Variant& value) {
                 // hand over - it has to be materialised.
                 // NOT std::vector<UA_Boolean>: UA_Boolean is `bool`, so that is
                 // std::vector<bool> - a bitfield with no data() to hand over.
+                // - std::array needs a compile-time size and std::vector<bool>
+                // has no data(), which is the whole reason for this branch.
+                // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
                 const auto buffer = std::make_unique<UA_Boolean[]>(count);
                 for (std::size_t i = 0; i < count; ++i) {
                     buffer[i] = (*source)[i];
@@ -783,8 +784,7 @@ Result<UaVariant> toUaVariant(const Variant& value) {
                 UA_Variant_setArrayCopy(out.get(), buffer.data(), count, type);
                 return out;
             }
-            default:
-                break;
+            default: break;
         }
         return Status{StatusCode::BadDataTypeIdUnknown,
                       "opcua: cannot encode a " +
@@ -871,14 +871,19 @@ Result<UaVariant> toUaVariant(const Variant& value) {
                 // const_cast. Both are single-byte objects, so the aliasing is
                 // legal; the const_cast is because UA_ByteString has no const
                 // form and setScalarCopy only reads it.
-                raw.data = reinterpret_cast<UA_Byte*>(
-                    const_cast<std::byte*>(bytes->data()));
+                // As above: UA_ByteString is not const-correct, and
+                // setScalarCopy only reads it. BEGIN/END rather than NEXTLINE
+                // because the statement wraps and the cast lands on its second
+                // line.
+                // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast)
+                raw.data =
+                    reinterpret_cast<UA_Byte*>(const_cast<std::byte*>(bytes->data()));
+                // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
             }
             UA_Variant_setScalarCopy(out.get(), &raw, type);
             return out;
         }
-        case DataType::Null:
-            break;
+        case DataType::Null: break;
     }
     return Status{StatusCode::BadDataTypeIdUnknown,
                   "opcua: cannot encode " + std::string{dataTypeName(value.type())}};
@@ -896,6 +901,12 @@ VQT fromUaDataValue(const UA_DataValue& value) {
     if (value.hasValue) {
         auto decoded = fromUaVariant(value.value);
         if (decoded) {
+            // the
+            // analyzer cannot relate Result's operator bool to whether its
+            // storage holds a value, so every checked `if (r) { *r }` in the
+            // codebase looks like a read of garbage to it. Checked on the line
+            // above.
+            // NOLINTNEXTLINE(clang-analyzer-core.uninitialized.Assign)
             out.value = std::move(*decoded);
         } else if (out.quality == StatusCode::Good) {
             // A value that arrived but could not be decoded must not be

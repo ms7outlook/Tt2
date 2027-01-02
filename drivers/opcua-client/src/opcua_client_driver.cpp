@@ -1,13 +1,17 @@
 #include "otgate/drivers/opcua_client_driver.hpp"
 
+#include <array>
+#include <cstring>
+
 #include "otgate/common/log.hpp"
+#include "otgate/opcua/logger.hpp"
 
 #include <open62541/client.h>
-#include <open62541/plugin/create_certificate.h>
-#include <open62541/plugin/log_stdout.h>
 #include <open62541/client_config_default.h>
 #include <open62541/client_highlevel.h>
 #include <open62541/client_subscriptions.h>
+#include <open62541/plugin/create_certificate.h>
+#include <open62541/plugin/log_stdout.h>
 #include <open62541/plugin/pki_default.h>
 #include <open62541/plugin/securitypolicy.h>
 
@@ -104,6 +108,9 @@ constexpr std::uint32_t kBrowseBatch = 1000;
 [[nodiscard]] UA_String uaLiteral(const char* text) noexcept {
     UA_String out;
     out.length = std::char_traits<char>::length(text);
+    // UA_String has no
+    // const variant. Nothing writes through it; see the comment above.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     out.data = reinterpret_cast<UA_Byte*>(const_cast<char*>(text));
     return out;
 }
@@ -126,10 +133,17 @@ struct GeneratedCertificate {
 /// The application URI must match the one in the certificate's SubjectAltName
 /// or the server rejects the session, so both are set from the same constant.
 [[nodiscard]] Result<GeneratedCertificate> generateSelfSignedClientCertificate() {
-    UA_String subject[3] = {uaLiteral("C=DE"), uaLiteral("O=otgate"),
-                            uaLiteral("CN=otgate-connector")};
-    UA_String subjectAltName[2] = {uaLiteral("DNS:localhost"),
-                                   uaLiteral("URI:" OTGATE_UA_APPLICATION_URI)};
+    // Our logger, never UA_Log_Stdout: open62541's stdout logger calls
+    // localtime() and is therefore not thread-safe, and the Connector runs one
+    // thread per datasource. See libs/opcua/logger.hpp.
+    ::otgate::opcua::UaLogger logger{"opcua.client.pki"};
+    // std::array, not a C array: it carries its own size, so the literal 3 and
+    // 2 passed to UA_CreateCertificate below come from the array rather than
+    // being repeated and able to drift from it.
+    std::array<UA_String, 3> subject{uaLiteral("C=DE"), uaLiteral("O=otgate"),
+                                     uaLiteral("CN=otgate-connector")};
+    std::array<UA_String, 2> subjectAltName{uaLiteral("DNS:localhost"),
+                                            uaLiteral("URI:" OTGATE_UA_APPLICATION_URI)};
 
     UA_KeyValueMap* const params = UA_KeyValueMap_new();
     if (params == nullptr) {
@@ -142,14 +156,19 @@ struct GeneratedCertificate {
     keySizeKey.name = uaLiteral("key-size-bits");
     UA_Variant keySizeValue;
     UA_Variant_init(&keySizeValue);
+    // UA_Variant_setScalar takes void*, so a const source has to be cast. It
+    // does not copy and does not write: UA_KeyValueMap_set below copies out of
+    // it.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
     UA_Variant_setScalar(&keySizeValue, const_cast<UA_UInt16*>(&keySize),
                          &UA_TYPES[UA_TYPES_UINT16]);
     static_cast<void>(UA_KeyValueMap_set(params, keySizeKey, &keySizeValue));
 
     GeneratedCertificate out;
     const UA_StatusCode status = UA_CreateCertificate(
-        UA_Log_Stdout, subject, 3, subjectAltName, 2, UA_CERTIFICATEFORMAT_DER,
-        params, &out.privateKey, &out.certificate);
+        logger.get(), subject.data(), subject.size(), subjectAltName.data(),
+        subjectAltName.size(), UA_CERTIFICATEFORMAT_DER, params, &out.privateKey,
+        &out.certificate);
     UA_KeyValueMap_delete(params);
 
     if (status != UA_STATUSCODE_GOOD) {
@@ -180,8 +199,9 @@ struct GeneratedCertificate {
         std::ifstream input{file};
         if (!input) {
             return Status{StatusCode::BadConfigurationError,
-                          std::string{kDriverId} + ": cannot open the credentials "
-                                                   "file '" +
+                          std::string{kDriverId} +
+                              ": cannot open the credentials "
+                              "file '" +
                               file + "'"};
         }
         std::string line;
@@ -202,6 +222,12 @@ struct GeneratedCertificate {
     // The environment is the fallback, which is what a container deployment
     // uses. The VALUE is never logged, here or anywhere: only the reference.
     const std::string variable = "OTGATE_CREDENTIAL_" + reference;
+    // getenv is unsafe only against a
+    // concurrent setenv, and nothing in this process calls setenv: the
+    // environment is read once, at connect, on the datasource thread. The
+    // thread-safe alternatives (secure_getenv, /proc/self/environ) solve a
+    // different problem and this one has no other portable answer.
+    // NOLINTNEXTLINE(concurrency-mt-unsafe)
     if (const char* const fromEnvironment = std::getenv(variable.c_str());
         fromEnvironment != nullptr) {
         return std::string{fromEnvironment};
@@ -226,8 +252,7 @@ struct GeneratedCertificate {
     }
     return Status{StatusCode::BadConfigurationError,
                   std::string{kDriverId} + ": unknown security mode '" +
-                      std::string{text} +
-                      "'. Expected none, sign or signandencrypt"};
+                      std::string{text} + "'. Expected none, sign or signandencrypt"};
 }
 
 }  // namespace
@@ -236,6 +261,18 @@ struct GeneratedCertificate {
 
 struct OpcUaClientDriver::Impl {
     UA_Client* client{nullptr};
+
+    /// open62541's log output, routed into otgate's logger.
+    ///
+    /// NOT UA_Log_Stdout, which is not thread-safe: it calls localtime(), which
+    /// mutates libc's global timezone state, and the Connector runs one thread
+    /// per datasource - so four UA datasources on one Connector is four threads
+    /// racing inside tzset on every log line. TSan finds it; see
+    /// libs/opcua/logger.hpp.
+    ///
+    /// A member so it outlives the client, which keeps the pointer rather than
+    /// a copy.
+    ::otgate::opcua::UaLogger logger{"opcua.client"};
 
     /// The subscription, if one is active. Held so unsubscribeAll can delete it
     /// and so a reconnect can tell whether to rebuild it.
@@ -326,17 +363,19 @@ void onDataChange(UA_Client* /*client*/, UA_UInt32 /*subscriptionId*/,
 OpcUaClientDriver::OpcUaClientDriver()
     : DriverBase(driver::DriverInfo{
           std::string{kDriverId}, "OPC UA client", "1.0.0",
-          driver::DriverCapabilities{
-              /*browse=*/true, /*subscribe=*/true, /*poll=*/true, /*write=*/true,
-              // historyRead stays false until step 11's HistoryTransporter
-              // consumes it; see the header.
-              /*historyRead=*/false,
-              // discovery arrives in step 13 with probe().
-              /*discovery=*/false,
-              /*structuredTypes=*/true}}),
+          driver::DriverCapabilities{/*browse=*/true, /*subscribe=*/true, /*poll=*/true,
+                                     /*write=*/true,
+                                     // historyRead stays false until step 11's
+                                     // HistoryTransporter consumes it; see the header.
+                                     /*historyRead=*/false,
+                                     // discovery arrives in step 13 with probe().
+                                     /*discovery=*/false,
+                                     /*structuredTypes=*/true}}),
       impl_(std::make_unique<Impl>()) {}
 
-OpcUaClientDriver::~OpcUaClientDriver() { impl_->closeClient(); }
+OpcUaClientDriver::~OpcUaClientDriver() {
+    impl_->closeClient();
+}
 
 // ---------------------------------------------------------------------------
 
@@ -348,7 +387,28 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
     impl_->closeClient();
     setState(ConnectionState::Connecting);
 
-    impl_->client = UA_Client_new();
+    // Built from a ZEROED config with our logger already in it, rather than
+    // from UA_Client_new().
+    //
+    // UA_Client_new() calls UA_ClientConfig_setDefault on its own zeroed
+    // config, which allocates the stdout logger AND builds an EventLoop holding
+    // a pointer to it. Assigning config->logging afterwards changes nothing for
+    // the EventLoop - which is where most of open62541's log output comes from -
+    // so the unsafe localtime() path would stay live. Installing it before the
+    // EventLoop exists is the only way to replace it.
+    UA_ClientConfig bootstrap;
+    std::memset(&bootstrap, 0, sizeof(bootstrap));
+    bootstrap.logging = impl_->logger.get();
+    if (UA_ClientConfig_setDefault(&bootstrap) != UA_STATUSCODE_GOOD) {
+        const Status bad{StatusCode::BadOutOfMemory,
+                         std::string{kDriverId} + ": could not build a client config"};
+        setState(ConnectionState::Faulted, bad);
+        return bad;
+    }
+    impl_->client = UA_Client_newWithConfig(&bootstrap);
+    if (impl_->client == nullptr) {
+        UA_ClientConfig_clear(&bootstrap);
+    }
     if (impl_->client == nullptr) {
         const Status bad{StatusCode::BadOutOfMemory,
                          std::string{kDriverId} + ": could not allocate a client"};
@@ -391,12 +451,12 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
         // recognise a new one after a restart, so a production deployment still
         // wants a stable configured pair. That is a warning, not a refusal.
         if (!certificatePath.empty() != !keyPath.empty()) {
-            const Status bad{
-                StatusCode::BadConfigurationError,
-                std::string{kDriverId} + ": security mode '" + std::string{modeText} +
-                    "' was given only one of driver.certificate and "
-                    "driver.privateKey; it needs both (paths on "
-                    "the Connector, not the key material)"};
+            const Status bad{StatusCode::BadConfigurationError,
+                             std::string{kDriverId} + ": security mode '" +
+                                 std::string{modeText} +
+                                 "' was given only one of driver.certificate and "
+                                 "driver.privateKey; it needs both (paths on "
+                                 "the Connector, not the key material)"};
             impl_->closeClient();
             setState(ConnectionState::Faulted, bad);
             return bad;
@@ -474,8 +534,7 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
         } else if (!trustAny) {
             const Status bad{
                 StatusCode::BadConfigurationError,
-                std::string{kDriverId} +
-                    ": security mode '" + std::string{modeText} +
+                std::string{kDriverId} + ": security mode '" + std::string{modeText} +
                     "' needs driver.trustList, or driver.trustAnyServer=true to "
                     "accept any server certificate. An empty trust list would "
                     "make the encryption pointless"};
@@ -487,8 +546,8 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
         }
 
         const UA_StatusCode configured = UA_ClientConfig_setDefaultEncryption(
-            clientConfig, *certificate, *privateKey, trustList.data(),
-            trustList.size(), nullptr, 0);
+            clientConfig, *certificate, *privateKey, trustList.data(), trustList.size(),
+            nullptr, 0);
 
         UA_ByteString_clear(&*certificate);
         UA_ByteString_clear(&*privateKey);
@@ -540,8 +599,7 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
             // Accept any server certificate. Explicit, logged, and never the
             // default - it exists for a commissioning visit, not for a running
             // plant.
-            UA_CertificateVerification_AcceptAll(
-                &clientConfig->certificateVerification);
+            UA_CertificateVerification_AcceptAll(&clientConfig->certificateVerification);
         }
     }
 
@@ -634,23 +692,23 @@ Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
         request.continuationPoints = &point;
         request.releaseContinuationPoints = false;
 
-        UA_BrowseNextResponse response = UA_Client_Service_browseNext(
-            impl_->client, request);
+        UA_BrowseNextResponse response =
+            UA_Client_Service_browseNext(impl_->client, request);
         // The request's arrays are borrowed, so only the response is cleared -
         // clearing the request would free `point` twice.
         UA_ByteString_clear(&point);
 
         if (response.responseHeader.serviceResult != UA_STATUSCODE_GOOD) {
-            const auto bad = statusFrom(response.responseHeader.serviceResult,
-                                        "continuing a browse");
+            const auto bad =
+                statusFrom(response.responseHeader.serviceResult, "continuing a browse");
             UA_BrowseNextResponse_clear(&response);
             return bad;
         }
         if (response.resultsSize != 1) {
             UA_BrowseNextResponse_clear(&response);
-            return Status{StatusCode::BadContinuationPointInvalid,
-                          std::string{kDriverId} +
-                              ": the server did not continue the browse"};
+            return Status{
+                StatusCode::BadContinuationPointInvalid,
+                std::string{kDriverId} + ": the server did not continue the browse"};
         }
 
         const UA_BrowseResult& result = response.results[0];
@@ -676,8 +734,7 @@ Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
             UA_String_clear(&again);
         }
         UA_BrowseNextResponse_clear(&response);
-        impl_->bumpStats(
-            [&](OpcUaStats& s) { s.nodesBrowsed += page.entries.size(); });
+        impl_->bumpStats([&](OpcUaStats& s) { s.nodesBrowsed += page.entries.size(); });
         // A continued page needs its types filled in exactly as a first page
         // does - a tag on page two is not less of a tag.
         describeVariables(page);
@@ -722,10 +779,10 @@ Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
     // holder owns.
 
     if (response.responseHeader.serviceResult != UA_STATUSCODE_GOOD) {
-        const auto bad =
-            statusFrom(response.responseHeader.serviceResult,
-                       "browsing '" + (parent.address.empty() ? std::string{"Objects"}
-                                                              : parent.address) + "'");
+        const auto bad = statusFrom(
+            response.responseHeader.serviceResult,
+            "browsing '" +
+                (parent.address.empty() ? std::string{"Objects"} : parent.address) + "'");
         UA_BrowseResponse_clear(&response);
         return bad;
     }
@@ -739,7 +796,8 @@ Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
 
     const UA_BrowseResult& result = response.results[0];
     if (result.statusCode != UA_STATUSCODE_GOOD) {
-        const auto bad = statusFrom(result.statusCode, "browsing '" + parent.address + "'");
+        const auto bad =
+            statusFrom(result.statusCode, "browsing '" + parent.address + "'");
         UA_BrowseResponse_clear(&response);
         return bad;
     }
@@ -849,7 +907,8 @@ void OpcUaClientDriver::describeVariables(BrowsePage& page) {
             const UA_DataValue& value = response.results[typeIndex];
             if (value.hasValue &&
                 UA_Variant_hasScalarType(&value.value, &UA_TYPES[UA_TYPES_NODEID])) {
-                const auto* const typeId = static_cast<const UA_NodeId*>(value.value.data);
+                const auto* const typeId =
+                    static_cast<const UA_NodeId*>(value.value.data);
                 // The DataType attribute is a NodeId naming the type, so it has
                 // to be resolved to the actual UA_DataType before our own
                 // DataType can be derived from it.
@@ -917,8 +976,8 @@ Result<std::vector<VQT>> OpcUaClientDriver::read(std::span<const NodeRef> nodes)
 
     if (response.responseHeader.serviceResult != UA_STATUSCODE_GOOD) {
         const auto code = response.responseHeader.serviceResult;
-        const auto bad = statusFrom(code, "reading " + std::to_string(nodes.size()) +
-                                              " node(s)");
+        const auto bad =
+            statusFrom(code, "reading " + std::to_string(nodes.size()) + " node(s)");
         UA_ReadResponse_clear(&response);
         if (fromUaStatus(code) == StatusCode::BadConnectionClosed ||
             fromUaStatus(code) == StatusCode::BadServerNotConnected) {
@@ -1028,10 +1087,10 @@ Result<std::vector<Status>> OpcUaClientDriver::write(
             continue;
         }
         const UA_StatusCode code = response.results[i];
-        out[slots[i]] = code == UA_STATUSCODE_GOOD
-                            ? Status::ok()
-                            : statusFrom(code, "writing '" +
-                                                   requests[slots[i]].node.address + "'");
+        out[slots[i]] =
+            code == UA_STATUSCODE_GOOD
+                ? Status::ok()
+                : statusFrom(code, "writing '" + requests[slots[i]].node.address + "'");
     }
 
     UA_WriteResponse_clear(&response);
@@ -1112,8 +1171,7 @@ Status OpcUaClientDriver::subscribe(std::span<const NodeRef> nodes,
             filter.trigger = UA_DATACHANGETRIGGER_STATUSVALUE;
             filter.deadbandType = static_cast<UA_UInt32>(UA_DEADBANDTYPE_ABSOLUTE);
             filter.deadbandValue = options.deadbandAbsolute;
-            itemRequest.requestedParameters.filter.encoding =
-                UA_EXTENSIONOBJECT_DECODED;
+            itemRequest.requestedParameters.filter.encoding = UA_EXTENSIONOBJECT_DECODED;
             itemRequest.requestedParameters.filter.content.decoded.type =
                 &UA_TYPES[UA_TYPES_DATACHANGEFILTER];
             itemRequest.requestedParameters.filter.content.decoded.data = &filter;
@@ -1187,8 +1245,8 @@ Status OpcUaClientDriver::service(std::chrono::milliseconds budget) {
     // SPI's threading contract is satisfied by construction. The budget is
     // passed straight through as the iterate timeout, so the call returns when
     // the host said it should.
-    const UA_StatusCode iterated = UA_Client_run_iterate(
-        impl_->client, static_cast<UA_UInt32>(budget.count()));
+    const UA_StatusCode iterated =
+        UA_Client_run_iterate(impl_->client, static_cast<UA_UInt32>(budget.count()));
 
     // Values staged by the callback are delivered HERE, after run_iterate has
     // returned - so the host's callback never runs while open62541 holds its own

@@ -86,9 +86,18 @@ namespace {
 
 /// Wait for a predicate, polling. Change streams are asynchronous by nature;
 /// a fixed sleep would either be flaky or slow, and this is neither.
+///
+/// 30 seconds, matching kSettleTimeout in the Connector suite. It is a ceiling,
+/// not a sleep - a healthy change stream satisfies the predicate in single-digit
+/// milliseconds and the test returns immediately - so the only thing a longer
+/// ceiling costs is the wall time of a genuine failure. 10 seconds was not
+/// enough on a machine whose cores were all busy: a replica-set change stream
+/// round-trips through the oplog, and under that load "model changes reach a
+/// watcher" failed once and passed on re-run, which is a starved mongod rather
+/// than anything this asserts.
 template<typename Predicate>
 [[nodiscard]] bool waitFor(Predicate predicate,
-                           std::chrono::milliseconds timeout = std::chrono::seconds{10}) {
+                           std::chrono::milliseconds timeout = std::chrono::seconds{30}) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     while (std::chrono::steady_clock::now() < deadline) {
         if (predicate()) {

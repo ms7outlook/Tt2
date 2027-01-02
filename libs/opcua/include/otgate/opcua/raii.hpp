@@ -44,7 +44,7 @@
 namespace otgate::opcua {
 
 /// One owning wrapper for any UA type, identified by its index into `UA_TYPES`.
-template <typename T, std::uint32_t TypeIndex>
+template<typename T, std::uint32_t TypeIndex>
 class UaHolder {
 public:
     UaHolder() noexcept { UA_init(&value_, type()); }

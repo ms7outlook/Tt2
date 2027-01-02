@@ -12,7 +12,10 @@
 otgate_add_library(otgate_opcua
     SOURCES
         src/convert.cpp
+        src/logger.cpp
     PUBLIC_DEPS
         otgate::otgate_core_model
         open62541::open62541
+    PRIVATE_DEPS
+        otgate::otgate_common
 )

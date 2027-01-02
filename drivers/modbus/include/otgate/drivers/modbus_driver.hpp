@@ -52,8 +52,8 @@ namespace otgate::drivers::modbus {
 /// scan planner's whole justification is a claim about request counts, and a
 /// claim about performance that nothing measures is an opinion.
 struct ModbusStats {
-    std::uint64_t blockReads{0};      ///< requests actually issued
-    std::uint64_t registersRead{0};   ///< registers fetched, wasted ones included
+    std::uint64_t blockReads{0};     ///< requests actually issued
+    std::uint64_t registersRead{0};  ///< registers fetched, wasted ones included
     std::uint64_t tagsPublished{0};
     std::uint64_t readErrors{0};
     std::uint64_t writes{0};

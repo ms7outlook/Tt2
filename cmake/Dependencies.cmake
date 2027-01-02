@@ -313,6 +313,39 @@ if(OTGATE_WITH_OPCUA)
             # unrelated to our code.
             CMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF
     )
+
+    # Turn off ONE UBSan check inside open62541, and only inside open62541.
+    #
+    # `ua_services_attribute.c` calls memcpy(dst, NULL, 0) when writing a value
+    # whose array has no dimensions - a zero-length copy from a null pointer.
+    # Every real implementation does nothing, but C declares memcpy's arguments
+    # non-null whatever the length, so UBSan is technically right and
+    # practically reporting nothing. It reaches us only through
+    # `UA_Server_writeValue`, which the test server uses to change a value the
+    # way a plant process would; the driver under test never calls it.
+    #
+    # Done here rather than in tools/ubsan.supp because open62541 is STATICALLY
+    # archived into our binaries, so at runtime there is no separate module for
+    # a suppression to name - the finding is attributed to the test executable
+    # itself and a `src:` entry never matches. And not by patching open62541:
+    # its MPL-2.0 file-level copyleft makes a vendor patch a publication
+    # obligation, which docs/licensing.md says to avoid by depending on it
+    # unmodified.
+    #
+    # PRIVATE and check-specific on purpose: every other UBSan check stays on,
+    # for open62541 as for everything else.
+    # Applied to open62541-object, not open62541: the library target is
+    # assembled from object libraries, so the .c files are compiled under those
+    # and an option on `open62541` reaches none of them. Every name is tried
+    # because which ones exist depends on open62541's own build options.
+    if(OTGATE_ENABLE_UBSAN)
+        foreach(_ua_target open62541 open62541-object open62541-plugins)
+            if(TARGET ${_ua_target})
+                target_compile_options(${_ua_target}
+                    PRIVATE -fno-sanitize=nonnull-attribute)
+            endif()
+        endforeach()
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

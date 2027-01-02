@@ -107,12 +107,12 @@ enum class ValueType : std::uint8_t {
 
 /// One parsed address.
 struct Address {
-    std::uint8_t unit{1};        ///< Modbus unit/slave id, 1-247 (0 = broadcast)
+    std::uint8_t unit{1};  ///< Modbus unit/slave id, 1-247 (0 = broadcast)
     Block block{Block::Holding};
-    std::uint16_t offset{0};     ///< ZERO-BASED, always, whatever was parsed
+    std::uint16_t offset{0};  ///< ZERO-BASED, always, whatever was parsed
     ValueType type{ValueType::Int16};
     WordOrder order{WordOrder::ABCD};
-    std::uint16_t length{0};     ///< bytes, for String only
+    std::uint16_t length{0};  ///< bytes, for String only
 
     /// How many registers or bits this occupies, starting at `offset`.
     [[nodiscard]] std::uint16_t registerCount() const noexcept {

@@ -508,17 +508,25 @@ struct Session::Impl : std::enable_shared_from_this<Session::Impl> {
     /// io_context: see ~Session for why. Idempotent, so it is safe from both
     /// the posted teardown and ~Impl.
     void teardown() noexcept {
+        // The sockets take an error_code and do not throw. The timers have no
+        // such overload here - we build with BOOST_ASIO_NO_DEPRECATED, which
+        // removes basic_waitable_timer::cancel(error_code&) - so the throwing
+        // form is the only one available and the catch has to stay.
+        //
+        // It is deliberately empty, which is what the suppression below is for.
+        // This function runs from a destructor and from a posted handler and is
+        // noexcept; there is nothing it could usefully do with a failure, and
+        // nothing safe it could call to report one. A socket or timer that could
+        // not be closed is released by the kernel at process exit regardless.
+        otgate_error_code ec;
+        socket.close(ec);
+        acceptor.close(ec);
         try {
-            otgate_error_code ec;
-            socket.close(ec);
-            acceptor.close(ec);
             handshakeTimer.cancel();
             heartbeatTimer.cancel();
             reconnectTimer.cancel();
+            // NOLINTNEXTLINE(bugprone-empty-catch)
         } catch (...) {
-            // Called from a destructor and from a posted handler; neither may
-            // throw. A socket that could not be closed is released by the
-            // kernel when the process exits anyway.
         }
     }
 

@@ -12,6 +12,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -21,10 +22,10 @@
 
 #include <unistd.h>
 
-#include "driver_contract.hpp"
-#include "opcua_server.hpp"
 #include "otgate/driver/registry.hpp"
 #include "otgate/drivers/opcua_client_driver.hpp"
+#include "driver_contract.hpp"
+#include "opcua_server.hpp"
 
 using namespace otgate;
 using namespace otgate::driver;
@@ -47,7 +48,7 @@ struct OpcUaFixture {
 
     [[nodiscard]] bool start() { return server.start(); }
 
-    [[nodiscard]] ConnectionConfig config() {
+    [[nodiscard]] ConnectionConfig config() const {
         ConnectionConfig config;
         config.endpoint = server.endpoint();
         config.timeout = std::chrono::seconds{5};
@@ -215,8 +216,7 @@ TEST_CASE("browsing finds the whole plant tree", "[opcua][contract][browse]") {
         // The point of browse: what it returns must work as an address without
         // translation. A driver that returned a display name here would look
         // fine in a UI and fail at every read.
-        const auto page = driver.browse(NodeRef{"ns=2;s=Plant.Line1", 0},
-                                        BrowseCursor{});
+        const auto page = driver.browse(NodeRef{"ns=2;s=Plant.Line1", 0}, BrowseCursor{});
         REQUIRE(page);
         REQUIRE_FALSE(page->entries.empty());
 
@@ -255,8 +255,10 @@ TEST_CASE("reads carry the server's own types and timestamps",
     fixture.server.setString("Plant.Line1.BatchId", "BATCH-4242");
 
     const std::vector<NodeRef> nodes{
-        NodeRef{kTemperature, 0}, NodeRef{kCounter, 0},
-        NodeRef{kRunning, 0},     NodeRef{kBatchId, 0},
+        NodeRef{kTemperature, 0},
+        NodeRef{kCounter, 0},
+        NodeRef{kRunning, 0},
+        NodeRef{kBatchId, 0},
     };
     const auto values = driver.read(nodes);
     REQUIRE(values);
@@ -301,8 +303,7 @@ TEST_CASE("reads carry the server's own types and timestamps",
     CHECK(driver.disconnect());
 }
 
-TEST_CASE("a write reaches the server's address space",
-          "[opcua][contract][write]") {
+TEST_CASE("a write reaches the server's address space", "[opcua][contract][write]") {
     OpcUaFixture fixture;
     REQUIRE(fixture.start());
 
@@ -361,8 +362,7 @@ TEST_CASE("a write reaches the server's address space",
         CHECK((*statuses)[0]);
         CHECK_FALSE((*statuses)[1]);
         CHECK((*statuses)[2]);
-        CHECK(fixture.server.readDouble("Plant.Line1.Temperature") ==
-              Catch::Approx(1.5));
+        CHECK(fixture.server.readDouble("Plant.Line1.Temperature") == Catch::Approx(1.5));
         CHECK(fixture.server.readBool("Plant.Line1.Running"));
     }
 
@@ -376,8 +376,7 @@ TEST_CASE("a write reaches the server's address space",
         CHECK_FALSE((*statuses)[0]);
         CHECK((*statuses)[0].code() == StatusCode::BadNodeIdInvalid);
         CHECK((*statuses)[1]);
-        CHECK(fixture.server.readDouble("Plant.Line1.Temperature") ==
-              Catch::Approx(3.5));
+        CHECK(fixture.server.readDouble("Plant.Line1.Temperature") == Catch::Approx(3.5));
     }
 
     CHECK(driver.disconnect());
@@ -399,14 +398,11 @@ TEST_CASE("a subscription delivers changes from the real server",
     options.publishingInterval = std::chrono::milliseconds{50};
     options.reportInitialValue = true;
 
-    REQUIRE(driver.subscribe(nodes, options,
-                             [&](std::span<const NodeRef> refs,
-                                 std::span<const VQT> samples) {
-                                 received.insert(received.end(), refs.begin(),
-                                                 refs.end());
-                                 values.insert(values.end(), samples.begin(),
-                                               samples.end());
-                             }));
+    REQUIRE(driver.subscribe(
+        nodes, options, [&](std::span<const NodeRef> refs, std::span<const VQT> samples) {
+            received.insert(received.end(), refs.begin(), refs.end());
+            values.insert(values.end(), samples.begin(), samples.end());
+        }));
 
     // The initial values arrive through run_iterate, not from subscribe itself -
     // UA delivers them as the subscription's first publish.
@@ -524,8 +520,8 @@ public:
 
 private:
     static int counter() {
-        static int next = 0;
-        return ++next;
+        static std::atomic<int> g_sequence{0};
+        return ++g_sequence;
     }
 
     std::filesystem::path path_;
@@ -705,8 +701,7 @@ TEST_CASE("UA security: a password is never sent over an unencrypted channel",
     CHECK(driver.state() != ConnectionState::Connected);
 }
 
-TEST_CASE("UA security: Basic256Sha256 with certificates",
-          "[opcua][security][pki]") {
+TEST_CASE("UA security: Basic256Sha256 with certificates", "[opcua][security][pki]") {
     OpcUaTestServer server;
     OpcUaTestServer::Security security;
     security.encryption = true;
