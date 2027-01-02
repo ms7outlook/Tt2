@@ -71,7 +71,7 @@ public:
     [[nodiscard]] Status disconnect() override;
 
     [[nodiscard]] Result<driver::BrowsePage> browse(
-        const driver::NodeRef& parent, driver::BrowseCursor cursor) override;
+        const driver::NodeRef& parent, const driver::BrowseCursor& cursor) override;
 
     [[nodiscard]] Result<std::vector<VQT>> read(
         std::span<const driver::NodeRef> nodes) override;
@@ -87,8 +87,19 @@ public:
 
     [[nodiscard]] OpcUaStats stats() const;
 
-private:
+    /// Public only because open62541's notification callback is a free C
+    /// function that receives the Impl as its context and has to name the type.
+    /// Nothing outside this driver's own translation unit touches it.
     struct Impl;
+
+private:
+    /// Fill in each variable entry's data type and writability.
+    ///
+    /// UA's Browse service returns neither, but the model cannot create a tag
+    /// without the type and cannot offer a setpoint without the writability -
+    /// so a second Read service call describes the whole page at once.
+    void describeVariables(driver::BrowsePage& page);
+
     std::unique_ptr<Impl> impl_;
 };
 

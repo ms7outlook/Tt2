@@ -1,9 +1,14 @@
 #include "otgate/drivers/opcua_client_driver.hpp"
 
+#include "otgate/common/log.hpp"
+
 #include <open62541/client.h>
+#include <open62541/plugin/create_certificate.h>
+#include <open62541/plugin/log_stdout.h>
 #include <open62541/client_config_default.h>
 #include <open62541/client_highlevel.h>
 #include <open62541/client_subscriptions.h>
+#include <open62541/plugin/pki_default.h>
 #include <open62541/plugin/securitypolicy.h>
 
 #include <algorithm>
@@ -26,6 +31,10 @@ using driver::BrowsePage;
 using driver::ConnectionState;
 using driver::NodeRef;
 using namespace otgate::opcua;
+
+/// The client's application URI. It must match the URI in the generated
+/// certificate's SubjectAltName or a server refuses the session.
+#define OTGATE_UA_APPLICATION_URI "urn:otgate:connector"
 
 constexpr std::string_view kDriverId = "opcua-client";
 
@@ -75,6 +84,82 @@ constexpr std::uint32_t kBrowseBatch = 1000;
 /// Resolve a credential reference to a secret, WITHOUT the secret ever being in
 /// the model.
 ///
+/// Expand a security policy short name to its full UA URI.
+///
+/// A full URI is passed through unchanged, so an operator who pasted one from a
+/// server's endpoint list still gets exactly what they wrote.
+[[nodiscard]] std::string expandSecurityPolicy(std::string_view policy) {
+    constexpr std::string_view kPrefix = "http://opcfoundation.org/UA/SecurityPolicy#";
+    if (policy.starts_with("http://") || policy.starts_with("https://")) {
+        return std::string{policy};
+    }
+    return std::string{kPrefix} + std::string{policy};
+}
+
+/// A `UA_String` over a string literal, without open62541's C-style cast.
+///
+/// `UA_STRING_STATIC` expands to `(UA_Byte*)"..."`, which this build rejects
+/// under -Werror=old-style-cast and -Werror=write-strings. Nothing writes
+/// through the pointer; open62541's API simply predates const-correctness here.
+[[nodiscard]] UA_String uaLiteral(const char* text) noexcept {
+    UA_String out;
+    out.length = std::char_traits<char>::length(text);
+    out.data = reinterpret_cast<UA_Byte*>(const_cast<char*>(text));
+    return out;
+}
+
+/// A self-signed client certificate and its key, owned by the caller.
+struct GeneratedCertificate {
+    UA_ByteString certificate{};
+    UA_ByteString privateKey{};
+};
+
+/// Generate an ephemeral self-signed client certificate.
+///
+/// UA will not open an encrypted channel without a client certificate, even
+/// when the server does not authenticate clients by one - so without this, an
+/// encrypted connection is impossible until somebody runs openssl by hand.
+///
+/// 2048 bits, not the 4096 default: Basic256Sha256 permits it and a 4096-bit
+/// key takes seconds to generate, which a Connector pays on every reconnect.
+///
+/// The application URI must match the one in the certificate's SubjectAltName
+/// or the server rejects the session, so both are set from the same constant.
+[[nodiscard]] Result<GeneratedCertificate> generateSelfSignedClientCertificate() {
+    UA_String subject[3] = {uaLiteral("C=DE"), uaLiteral("O=otgate"),
+                            uaLiteral("CN=otgate-connector")};
+    UA_String subjectAltName[2] = {uaLiteral("DNS:localhost"),
+                                   uaLiteral("URI:" OTGATE_UA_APPLICATION_URI)};
+
+    UA_KeyValueMap* const params = UA_KeyValueMap_new();
+    if (params == nullptr) {
+        return Status{StatusCode::BadOutOfMemory,
+                      std::string{kDriverId} + ": out of memory generating a key"};
+    }
+    const UA_UInt16 keySize = 2048;
+    UA_QualifiedName keySizeKey;
+    keySizeKey.namespaceIndex = 0;
+    keySizeKey.name = uaLiteral("key-size-bits");
+    UA_Variant keySizeValue;
+    UA_Variant_init(&keySizeValue);
+    UA_Variant_setScalar(&keySizeValue, const_cast<UA_UInt16*>(&keySize),
+                         &UA_TYPES[UA_TYPES_UINT16]);
+    static_cast<void>(UA_KeyValueMap_set(params, keySizeKey, &keySizeValue));
+
+    GeneratedCertificate out;
+    const UA_StatusCode status = UA_CreateCertificate(
+        UA_Log_Stdout, subject, 3, subjectAltName, 2, UA_CERTIFICATEFORMAT_DER,
+        params, &out.privateKey, &out.certificate);
+    UA_KeyValueMap_delete(params);
+
+    if (status != UA_STATUSCODE_GOOD) {
+        UA_ByteString_clear(&out.certificate);
+        UA_ByteString_clear(&out.privateKey);
+        return fromUaStatus(status);
+    }
+    return out;
+}
+
 /// The model carries `driver.credentialRef`, a name; the Connector resolves it
 /// locally. Until step 7's `StoredCredential` object exists, the resolution is
 /// a file of `name=secret` lines (mode 0600) or an environment variable. The
@@ -291,29 +376,80 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
     } else {
         // Encrypted. The certificate and key are paths on the CONNECTOR's own
         // filesystem - the key itself is never shipped through the model.
-        if (certificatePath.empty() || keyPath.empty()) {
+        //
+        // When NEITHER is configured, generate an ephemeral self-signed client
+        // certificate rather than refusing.
+        //
+        // UA requires a client certificate to open an encrypted channel at all,
+        // so refusing here made encryption impossible until an engineer
+        // generated one by hand - which, faced with a deadline, is how a plant
+        // ends up running unencrypted. A generated certificate gets the channel
+        // encrypted and the server authenticated today.
+        //
+        // It is deliberately EPHEMERAL and deliberately logged as such: a
+        // server that authenticates its clients by certificate will not
+        // recognise a new one after a restart, so a production deployment still
+        // wants a stable configured pair. That is a warning, not a refusal.
+        if (!certificatePath.empty() != !keyPath.empty()) {
             const Status bad{
                 StatusCode::BadConfigurationError,
                 std::string{kDriverId} + ": security mode '" + std::string{modeText} +
-                    "' needs driver.certificate and driver.privateKey (paths on "
+                    "' was given only one of driver.certificate and "
+                    "driver.privateKey; it needs both (paths on "
                     "the Connector, not the key material)"};
             impl_->closeClient();
             setState(ConnectionState::Faulted, bad);
             return bad;
         }
 
-        auto certificate = loadFile(certificatePath);
-        if (!certificate) {
-            impl_->closeClient();
-            setState(ConnectionState::Faulted, certificate.status());
-            return certificate.status();
-        }
-        auto privateKey = loadFile(keyPath);
-        if (!privateKey) {
-            UA_ByteString_clear(&*certificate);
-            impl_->closeClient();
-            setState(ConnectionState::Faulted, privateKey.status());
-            return privateKey.status();
+        // Either load the configured pair, or generate an ephemeral one.
+        //
+        // Generating rather than refusing: UA requires a client certificate to
+        // open an encrypted channel at all, so refusing made encryption
+        // impossible until an engineer generated one by hand - which, faced
+        // with a deadline, is how a plant ends up running unencrypted instead.
+        //
+        // What it is NOT is a substitute for a configured pair. The generated
+        // certificate lives only as long as this connection, so a server that
+        // authenticates clients BY certificate will not recognise it next time.
+        // That is why it warns, loudly, naming the settings that fix it - and
+        // why it does not write a key to disk behind the operator's back.
+        Result<UA_ByteString> certificate = Status::ok();
+        Result<UA_ByteString> privateKey = Status::ok();
+        bool certificateWasGenerated = false;
+
+        if (certificatePath.empty()) {
+            certificateWasGenerated = true;
+            auto generated = generateSelfSignedClientCertificate();
+            if (!generated) {
+                impl_->closeClient();
+                setState(ConnectionState::Faulted, generated.status());
+                return generated.status();
+            }
+            certificate = generated->certificate;
+            privateKey = generated->privateKey;
+            OTGATE_WARN(
+                "{}: no driver.certificate configured for security mode '{}', so "
+                "an ephemeral self-signed client certificate was generated. The "
+                "channel is encrypted and the server is authenticated, but a "
+                "server that authenticates its CLIENTS by certificate will not "
+                "recognise this one again - set driver.certificate and "
+                "driver.privateKey for that.",
+                kDriverId, modeText);
+        } else {
+            certificate = loadFile(certificatePath);
+            if (!certificate) {
+                impl_->closeClient();
+                setState(ConnectionState::Faulted, certificate.status());
+                return certificate.status();
+            }
+            privateKey = loadFile(keyPath);
+            if (!privateKey) {
+                UA_ByteString_clear(&*certificate);
+                impl_->closeClient();
+                setState(ConnectionState::Faulted, privateKey.status());
+                return privateKey.status();
+            }
         }
 
         // The trust list. An EMPTY trust list means this client accepts any
@@ -367,20 +503,45 @@ Status OpcUaClientDriver::connect(const driver::ConnectionConfig& config) {
             return bad;
         }
 
+        if (certificateWasGenerated) {
+            // The application URI must MATCH the URI in the certificate's
+            // SubjectAltName, or the server refuses the session with
+            // BadIdentityTokenRejected - the channel opens, the handshake
+            // succeeds, and then the session is rejected for a reason that
+            // names neither the URI nor the certificate.
+            //
+            // `UA_ClientConfig_setDefaultEncryption` installs open62541's own
+            // default URI, so this has to be set AFTER it rather than before.
+            // Only for a generated certificate: a configured one carries the
+            // operator's own URI and overriding it would break exactly the
+            // deployment that did the work properly.
+            UA_String_clear(&clientConfig->clientDescription.applicationUri);
+            clientConfig->clientDescription.applicationUri =
+                UA_STRING_ALLOC(OTGATE_UA_APPLICATION_URI);
+        }
+
         clientConfig->securityMode = *mode;
 
         if (const auto policy = config.setting("securityPolicy"); policy) {
+            // Accept the SHORT NAME as well as the full URI.
+            //
+            // UA matches endpoints on the full
+            // `http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256`, but
+            // everyone - the specification's own tables, UaExpert, every
+            // vendor's documentation - writes `Basic256Sha256`. Passing the
+            // short name through verbatim matches no endpoint, and the failure
+            // reads "no suitable endpoint found" with no hint that the policy
+            // name was the problem.
             clientConfig->securityPolicyUri =
-                UA_STRING_ALLOC(std::string{*policy}.c_str());
+                UA_STRING_ALLOC(expandSecurityPolicy(*policy).c_str());
         }
 
         if (trustAny) {
             // Accept any server certificate. Explicit, logged, and never the
             // default - it exists for a commissioning visit, not for a running
             // plant.
-            clientConfig->certificateVerification.clear(
+            UA_CertificateVerification_AcceptAll(
                 &clientConfig->certificateVerification);
-            UA_CertificateGroup_AcceptAll(&clientConfig->certificateVerification);
         }
     }
 
@@ -446,7 +607,7 @@ Status OpcUaClientDriver::disconnect() {
 // ---------------------------------------------------------------------------
 
 Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
-                                             BrowseCursor cursor) {
+                                             const BrowseCursor& cursor) {
     if (const auto ready = requireConnected(); !ready) {
         return ready;
     }
@@ -517,6 +678,9 @@ Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
         UA_BrowseNextResponse_clear(&response);
         impl_->bumpStats(
             [&](OpcUaStats& s) { s.nodesBrowsed += page.entries.size(); });
+        // A continued page needs its types filled in exactly as a first page
+        // does - a tag on page two is not less of a tag.
+        describeVariables(page);
         return page;
     }
 
@@ -602,7 +766,109 @@ Result<BrowsePage> OpcUaClientDriver::browse(const NodeRef& parent,
 
     UA_BrowseResponse_clear(&response);
     impl_->bumpStats([&](OpcUaStats& s) { s.nodesBrowsed += page.entries.size(); });
+    describeVariables(page);
     return page;
+}
+
+// ---------------------------------------------------------------------------
+
+void OpcUaClientDriver::describeVariables(BrowsePage& page) {
+    // Fill in each variable's DATA TYPE and WRITABILITY.
+    //
+    // UA's Browse service does not return them - it gives the node class, the
+    // browse name and the reference, and nothing about the value. But the model
+    // cannot create a tag without knowing its type: a Double archived as a
+    // String is unusable, and a tag whose writability is unknown cannot be
+    // offered to a northbound client as a setpoint. The contract's
+    // browseReturnsUsableNodes caught this file returning Null for every type.
+    //
+    // One Read service call for the whole page, not one per node. A page is up
+    // to 1000 nodes, and 1000 round trips to describe one folder would make
+    // browsing a large server take minutes.
+    std::vector<std::size_t> variableSlots;
+    for (std::size_t i = 0; i < page.entries.size(); ++i) {
+        if (page.entries[i].isValue) {
+            variableSlots.push_back(i);
+        }
+    }
+    if (variableSlots.empty()) {
+        return;
+    }
+
+    std::vector<UaNodeId> ids;
+    std::vector<UA_ReadValueId> toRead;
+    // Two attributes per variable, so the request is twice the node count.
+    ids.reserve(variableSlots.size());
+    toRead.reserve(variableSlots.size() * 2);
+
+    std::vector<std::size_t> describable;
+    for (const std::size_t slot : variableSlots) {
+        auto id = parseNodeId(page.entries[slot].node.address);
+        if (!id) {
+            continue;  // leave the defaults; the address itself is still usable
+        }
+        ids.push_back(std::move(*id));
+        describable.push_back(slot);
+
+        UA_ReadValueId dataType;
+        UA_ReadValueId_init(&dataType);
+        dataType.nodeId = *ids.back();
+        dataType.attributeId = UA_ATTRIBUTEID_DATATYPE;
+        toRead.push_back(dataType);
+
+        UA_ReadValueId accessLevel;
+        UA_ReadValueId_init(&accessLevel);
+        accessLevel.nodeId = *ids.back();
+        accessLevel.attributeId = UA_ATTRIBUTEID_ACCESSLEVEL;
+        toRead.push_back(accessLevel);
+    }
+    if (toRead.empty()) {
+        return;
+    }
+
+    UA_ReadRequest request;
+    UA_ReadRequest_init(&request);
+    request.nodesToRead = toRead.data();
+    request.nodesToReadSize = toRead.size();
+
+    UA_ReadResponse response = UA_Client_Service_read(impl_->client, request);
+    if (response.responseHeader.serviceResult != UA_STATUSCODE_GOOD) {
+        // The addresses are still correct and usable, so a failure here leaves
+        // the page as it was rather than discarding a good browse: an unknown
+        // type is worth reporting upward, a lost tag tree is not.
+        UA_ReadResponse_clear(&response);
+        return;
+    }
+
+    for (std::size_t i = 0; i < describable.size(); ++i) {
+        const std::size_t typeIndex = i * 2;
+        const std::size_t accessIndex = typeIndex + 1;
+        BrowseEntry& entry = page.entries[describable[i]];
+
+        if (typeIndex < response.resultsSize) {
+            const UA_DataValue& value = response.results[typeIndex];
+            if (value.hasValue &&
+                UA_Variant_hasScalarType(&value.value, &UA_TYPES[UA_TYPES_NODEID])) {
+                const auto* const typeId = static_cast<const UA_NodeId*>(value.value.data);
+                // The DataType attribute is a NodeId naming the type, so it has
+                // to be resolved to the actual UA_DataType before our own
+                // DataType can be derived from it.
+                const UA_DataType* const resolved = UA_findDataType(typeId);
+                entry.type = dataTypeForUa(resolved);
+            }
+        }
+
+        if (accessIndex < response.resultsSize) {
+            const UA_DataValue& value = response.results[accessIndex];
+            if (value.hasValue &&
+                UA_Variant_hasScalarType(&value.value, &UA_TYPES[UA_TYPES_BYTE])) {
+                const auto level = *static_cast<const UA_Byte*>(value.value.data);
+                entry.writable = (level & UA_ACCESSLEVELMASK_WRITE) != 0;
+            }
+        }
+    }
+
+    UA_ReadResponse_clear(&response);
 }
 
 // ---------------------------------------------------------------------------
@@ -724,7 +990,10 @@ Result<std::vector<Status>> OpcUaClientDriver::write(
         UA_WriteValue_init(&entry);
         entry.nodeId = *ids.back();
         entry.attributeId = UA_ATTRIBUTEID_VALUE;
-        entry.value.value = **values.back();
+        // Borrowed, not copied: the holder in `values` stays the owner until
+        // the write service call has returned, which is why `values` is kept
+        // alive alongside `toWrite` rather than being a temporary.
+        entry.value.value = *values.back();
         entry.value.hasValue = true;
         toWrite.push_back(entry);
         slots.push_back(i);
@@ -864,6 +1133,30 @@ Status OpcUaClientDriver::subscribe(std::span<const NodeRef> nodes,
         }
 
         impl_->itemToNode.emplace(itemResult.monitoredItemId, i);
+    }
+
+    // The initial value is delivered HERE, synchronously, rather than waiting
+    // for UA's first publish.
+    //
+    // UA does send initial values on a new monitored item, but it sends them
+    // through the subscription's publish cycle - so they arrive on a later
+    // service() call, and a caller that subscribed and then asked "what is the
+    // value?" would see nothing. The contract requires it on return and the
+    // contract is right: without it a newly started Connector shows every tag
+    // as having no value until it next changes, which on a stable process is
+    // hours.
+    //
+    // A Read, not a wait: it runs on the datasource thread like every other
+    // call here, and it is one service call for the whole node set.
+    if (options.reportInitialValue && impl_->callback) {
+        auto initial = read(impl_->nodes);
+        if (initial) {
+            impl_->callback(impl_->nodes, *initial);
+        }
+        // A failure is not fatal to the subscription: the monitored items are
+        // live, so the next publish will deliver. It is the INITIAL value that
+        // was missed, and reporting a failed subscribe would throw away a
+        // working one.
     }
 
     return Status::ok();

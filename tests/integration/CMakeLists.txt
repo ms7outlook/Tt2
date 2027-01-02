@@ -58,3 +58,62 @@ target_compile_definitions(otgate_integration_core PRIVATE
     OTGATE_DRIVER_MODULE_DIR="${CMAKE_BINARY_DIR}/drivers"
 )
 add_dependencies(otgate_integration_core otgate_driver_mock)
+
+# The Tier-1 drivers against real servers, in-process.
+#
+# No Docker and no external simulator: the Modbus slave is libmodbus's own
+# server API on a loopback port, and the UA server is the open62541 we already
+# depend on. That is a STRONGER claim than a third-party simulator would give -
+# for UA it is the reference implementation - and it costs no CI infrastructure.
+#
+# Labelled `integration` rather than `unit` because they bind sockets, spawn
+# threads and take seconds.
+if(OTGATE_DRIVER_MODBUS)
+    otgate_add_test(otgate_contract_modbus
+        SOURCES
+            ${OTGATE_TESTS_ROOT}/contract/modbus_contract.cpp
+            ${OTGATE_TESTS_ROOT}/contract/modbus_server.cpp
+            ${OTGATE_TESTS_ROOT}/contract/driver_contract.cpp
+        LIBS
+            otgate::otgate_common
+            otgate::otgate_core_model
+            otgate::otgate_driver_sdk
+            otgate::otgate_driver_modbus_lib
+        LABELS
+            integration
+    )
+    target_include_directories(otgate_contract_modbus PRIVATE
+        "${OTGATE_TESTS_ROOT}/contract"
+    )
+    target_link_libraries(otgate_contract_modbus PRIVATE PkgConfig::MODBUS)
+    target_compile_definitions(otgate_contract_modbus PRIVATE
+        OTGATE_DRIVER_MODULE_DIR="${CMAKE_BINARY_DIR}/drivers"
+    )
+    # The ABI half of the suite dlopens the module, a dependency the linker
+    # cannot infer because nothing links it.
+    add_dependencies(otgate_contract_modbus otgate_driver_modbus)
+endif()
+
+if(OTGATE_DRIVER_OPCUA_CLIENT AND OTGATE_WITH_OPCUA)
+    otgate_add_test(otgate_contract_opcua
+        SOURCES
+            ${OTGATE_TESTS_ROOT}/contract/opcua_contract.cpp
+            ${OTGATE_TESTS_ROOT}/contract/opcua_server.cpp
+            ${OTGATE_TESTS_ROOT}/contract/driver_contract.cpp
+        LIBS
+            otgate::otgate_common
+            otgate::otgate_core_model
+            otgate::otgate_driver_sdk
+            otgate::otgate_driver_opcua_client_lib
+            otgate::otgate_opcua
+        LABELS
+            integration
+    )
+    target_include_directories(otgate_contract_opcua PRIVATE
+        "${OTGATE_TESTS_ROOT}/contract"
+    )
+    target_compile_definitions(otgate_contract_opcua PRIVATE
+        OTGATE_DRIVER_MODULE_DIR="${CMAKE_BINARY_DIR}/drivers"
+    )
+    add_dependencies(otgate_contract_opcua otgate_driver_opcua_client)
+endif()

@@ -306,6 +306,28 @@ DataType dataTypeForUa(const UA_DataType* type) noexcept {
         case UA_DATATYPEKIND_NODEID:
         case UA_DATATYPEKIND_EXPANDEDNODEID: return DataType::String;
         case UA_DATATYPEKIND_STATUSCODE: return DataType::UInt32;
+
+        // A STRUCTURE travels as its binary encoding.
+        //
+        // This is what declaring `structuredTypes` has to mean to be honest. A
+        // plant server's ServerStatus, an alarm's condition record, a vendor's
+        // custom struct - none decomposes into a scalar, and refusing them
+        // would make every such node permanently invisible. Keeping the encoded
+        // bytes loses nothing: the value is recoverable, it is archivable, and
+        // a decoder added later can interpret it without the archive having to
+        // be re-collected.
+        //
+        // What it deliberately does NOT do is pretend a struct is a number or
+        // flatten it to a string, either of which would put something
+        // meaningless on a trend.
+        case UA_DATATYPEKIND_STRUCTURE:
+        case UA_DATATYPEKIND_OPTSTRUCT:
+        case UA_DATATYPEKIND_UNION:
+        case UA_DATATYPEKIND_EXTENSIONOBJECT:
+        case UA_DATATYPEKIND_DATAVALUE:
+        case UA_DATATYPEKIND_DIAGNOSTICINFO:
+            return DataType::ByteString;
+
         default:
             return DataType::Null;
     }
@@ -404,6 +426,33 @@ namespace {
 
 }  // namespace
 
+namespace {
+
+/// Is this a type whose value travels as its binary encoding?
+///
+/// Kept next to `dataTypeForUa`'s structure cases so the two cannot drift: a
+/// type mapped to ByteString there but not recognised here would be read
+/// through the wrong pointer, which produces plausible-looking garbage rather
+/// than an error.
+[[nodiscard]] bool isStructuredType(const UA_DataType* type) noexcept {
+    if (type == nullptr) {
+        return false;
+    }
+    switch (type->typeKind) {
+        case UA_DATATYPEKIND_STRUCTURE:
+        case UA_DATATYPEKIND_OPTSTRUCT:
+        case UA_DATATYPEKIND_UNION:
+        case UA_DATATYPEKIND_EXTENSIONOBJECT:
+        case UA_DATATYPEKIND_DATAVALUE:
+        case UA_DATATYPEKIND_DIAGNOSTICINFO:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
 Result<Variant> fromUaVariant(const UA_Variant& value) {
     if (UA_Variant_isEmpty(&value) || value.type == nullptr) {
         return Variant{};
@@ -411,15 +460,44 @@ Result<Variant> fromUaVariant(const UA_Variant& value) {
 
     const DataType declared = dataTypeForUa(value.type);
     if (declared == DataType::Null) {
-        // A structure, a union, or an extension object. Refused rather than
-        // flattened to a string: step 6's driver declares structuredTypes, and
-        // inventing a representation here would make the northbound server
-        // publish something no client can interpret. The honest answer is that
-        // this node needs a decoder.
         return Status{StatusCode::BadDataTypeIdUnknown,
                       std::string{"opcua: '"} +
                           (value.type->typeName != nullptr ? value.type->typeName : "?") +
-                          "' is a structured type with no scalar mapping"};
+                          "' has no mapping"};
+    }
+
+    // A STRUCTURE travels as its binary encoding, not as a decomposed value.
+    //
+    // `dataTypeForUa` maps these to ByteString, so without this branch the
+    // scalar path below would read a UA_ServerStatusDataType through a
+    // UA_ByteString pointer and hand back garbage that LOOKED like data - the
+    // worst possible failure, because nothing would report an error.
+    //
+    // Re-encoding keeps the value recoverable and archivable without claiming
+    // to understand it. A decoder added in a later step can interpret the bytes
+    // without the archive having to be re-collected, which flattening to a
+    // string would have made impossible.
+    if (isStructuredType(value.type)) {
+        if (!UA_Variant_isScalar(&value)) {
+            return Status{StatusCode::BadDataTypeIdUnknown,
+                          std::string{"opcua: arrays of '"} +
+                              (value.type->typeName != nullptr ? value.type->typeName
+                                                               : "?") +
+                              "' are not representable"};
+        }
+        UA_ByteString encoded;
+        UA_ByteString_init(&encoded);
+        const UA_StatusCode status = UA_encodeBinary(value.data, value.type, &encoded);
+        if (status != UA_STATUSCODE_GOOD) {
+            UA_ByteString_clear(&encoded);
+            return fromUaStatus(status);
+        }
+        ByteString bytes(encoded.length);
+        if (encoded.length > 0 && encoded.data != nullptr) {
+            std::memcpy(bytes.data(), encoded.data, encoded.length);
+        }
+        UA_ByteString_clear(&encoded);
+        return Variant::fromByteString(std::move(bytes));
     }
 
     if (UA_Variant_isScalar(&value)) {

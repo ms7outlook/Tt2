@@ -628,7 +628,36 @@ Status ModbusDriver::subscribe(std::span<const driver::NodeRef> nodes,
     impl_->lastValue.assign(nodes.size(), std::nullopt);
     impl_->callback = std::move(callback);
     impl_->options = options;
+
+    // The initial value is delivered HERE, synchronously, not left to the first
+    // service() call.
+    //
+    // The contract requires it and the contract is right: without it a newly
+    // started Connector shows every tag as having no value until it next
+    // changes, which on a stable process is hours. A temperature that has been
+    // 20.5 all week is not missing data.
+    //
+    // This runs on the datasource thread - subscribe() is called on it - so the
+    // blocking read is no different from the ones service() issues.
     impl_->reportedInitial = !options.reportInitialValue;
+    if (options.reportInitialValue) {
+        std::vector<std::uint16_t> registers;
+        std::vector<std::uint8_t> bits;
+        for (std::size_t i = 0; i < impl_->plan.size(); ++i) {
+            const ScanBlock& block = impl_->plan[i];
+            const auto readStatus = impl_->readBlock(block, registers, bits);
+            if (!readStatus) {
+                impl_->bumpStats([](ModbusStats& s) { ++s.readErrors; });
+            }
+            // Published even on failure: a tag that cannot be read has a
+            // quality, and reporting Bad is how the operator learns that now
+            // rather than at the first scan.
+            impl_->publishBlock(block, registers, bits, readStatus);
+            impl_->dueAt[i] =
+                std::chrono::steady_clock::now() + impl_->options.publishingInterval;
+        }
+        impl_->reportedInitial = true;
+    }
 
     return Status::ok();
 }
